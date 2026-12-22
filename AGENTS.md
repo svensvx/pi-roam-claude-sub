@@ -13,7 +13,7 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
 - Apply in the running Pi: `pi__control__plugins__apply({})`.
 
 ## Layout
-- Facets (Pi Roam bundles them): `contract.ts` (the kind, the plan schemas), `server.ts` (models, auth, plan reports), `worker.ts` (request code, plan reports), `web.tsx` + `web.module.css` (Settings status line and rows; the composer footer figure, which `web.module.css` moves to the row's end through `[data-composer-footer]`), `messages.ts` (en, de), `catalog.ts` (models from Pi Roam's Anthropic catalog), `client.ts` (the worker's side of the bridge: request building, thinking, IPC, partial message, costs).
+- Facets (Pi Roam bundles them): `contract.ts` (the kind, the plan schemas), `server.ts` (models, auth, plan reports), `worker.ts` (request code, plan reports), `web.tsx` + `web.module.css` (Settings status line and rows; the composer footer figure, which `web.module.css` moves to the row's end through `[data-composer-footer]`), `messages.ts` (en, de), `catalog.ts` (models: Pi Roam's Anthropic catalog with pi.dev's newer one over it, checked every 4 hours, saved in the server's cache folder as `svx.claude-sub/anthropic.json`), `client.ts` (the worker's side of the bridge: request building, thinking, IPC, partial message, costs).
 - `bridge/` runs in the bridge process under plain Node: `main.ts` (IPC entry), `protocol.ts` (the IPC messages; types only), `provider.ts` (routes, stream translation, billing and login errors), `session.ts` (one Claude Code process, its MCP server, its environment), `transcript.ts` (hashes, Anthropic blocks), `history.ts` (synthesized transcripts), `anchors.ts`, `relay.ts` (removes the account email, reads plan usage), `config.ts` (environment settings), `util.ts`.
 - `test/`: `provider` (scripted Claude Code), `transcript`, `relay`, `client` (fake bridge in `fixtures/`), `bridge` (the real bridge process, no Claude), `server` (`modelProviderCases`, plan reports), `imports` (the import rules below), `live` (opt-in).
 
@@ -31,6 +31,10 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
 - The relay's filter matches Claude Code 2.1.304's reminder text. If the live test shows `removed=0`, the text changed: update `SESSION_CONTEXT` in `bridge/relay.ts`.
 
 ## Gotchas
+- The catalog follows pi's model-catalog protocol, as Pi Roam's providers plugin does (`plugins/providers/pi-dev-catalog.ts`):
+  `GET <origin>/api/models/providers/anthropic?types=…&pi-version=<pi-ai version>`, revalidated with the ETag. A pi.dev
+  catalog not newer than the shipped one is not used. Kind tests have no origin (`ServerRuntime.modelCatalogOrigin`
+  is `null`): `test/catalog.test.ts` tests the live path against a local stand-in.
 - Pi Roam's `testPlugin` can't build these facets: the build refuses the copies of Pi Roam's own contracts from the repository's `node_modules`. An apply in a Pi builds them.
 - Pi Roam installs npm plugins with `npm install --omit=dev --legacy-peer-deps --ignore-scripts`: no peer packages and no install scripts. The Agent SDK bundles its own packages and gets its executable from an optional platform package, so it works so. `check:package` proves it.
 - An apply restarts the bridge: the Claude Code processes end, and the next request of each conversation resumes from its anchor. Anchors live in the worker's private folder (`claude-code-anchors.jsonl`).
@@ -40,7 +44,3 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
 ## Open (as of 2026-12-22)
 - Release: Sven picks where the public repository goes and the npm name (`pi-roam-claude-sub` was free, or a scoped name). Then add `repository`, `homepage` and `bugs` to `package.json`, run `check:package`, and Sven publishes.
 - Before the release: the usage-credits switch and the debug log as Admin switches in the provider's Settings instead of environment variables (kind version 3); the Anthropic logo instead of the generic icon; page tests for the composer figure and the Settings.
-- Later: new models from pi.dev's live catalog without a Pi Roam update (its address is not a documented API).
-- Sven's Pi runs Pi Roam 1.10 (the macOS app), whose catalog has no Opus 5.6 and Sonnet 5.6. Pi Roam 1.11's has them: an
-  update of Pi Roam gives them, with no change here. On 2026-12-22, 1.11 was on npm only; the app's stable channel
-  (Pi Roam → Check for Updates…) still had 1.10.0.

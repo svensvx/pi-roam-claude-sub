@@ -28,7 +28,9 @@ composer leaves it out.
 The Settings of **Claude Code** show the same usage under the provider's name, the models, and the 5-hour and 7-day
 limits with their reset times.
 
-The models are those of Pi Roam's Anthropic catalog. A new Claude model comes with a Pi Roam update.
+The models are those of Pi Roam's Anthropic catalog, with pi.dev's newer catalog over it, as Pi Roam's own Anthropic
+sign-in has them. The plugin checks pi.dev every 4 hours; **Refresh models** in the Settings checks at once. So a new
+Claude model shows without a Pi Roam update. The plugin follows `PI_ROAM_MODEL_CATALOG`, as Pi Roam does.
 
 ## Settings
 
