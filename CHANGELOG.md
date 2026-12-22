@@ -10,6 +10,7 @@
 - Claude Code gets each model's context window from the catalog, so a model that Claude Code does not know yet keeps its
   full window, and Pi Roam compacts before Claude Code refuses a request.
 - Later system prompt changes go to Claude Code as reminders, so the prompt cache stays.
+- When the bridge goes away (an apply, a crash), Pi Roam sends the request again to a new one.
 - The plan usage (5-hour and 7-day limits) in the composer's status row while a conversation runs on a Claude Code
   model, with the reset times in a popover; the same in the provider's Settings.
 - A relay that removes the account email from the requests, and a guard that stops a turn that Anthropic charges to

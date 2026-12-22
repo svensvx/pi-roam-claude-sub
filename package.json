@@ -10,6 +10,12 @@
 		"claude-agent-sdk",
 		"anthropic"
 	],
+	"homepage": "https://github.com/svensvx/pi-roam-claude-sub#readme",
+	"bugs": "https://github.com/svensvx/pi-roam-claude-sub/issues",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/svensvx/pi-roam-claude-sub.git"
+	},
 	"license": "MIT",
 	"author": "Sven Schnieders",
 	"type": "module",

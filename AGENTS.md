@@ -1,6 +1,6 @@
 # pi-claude-sub-roam
 
-Pi Roam plugin `svx.claude-sub` (npm `pi-roam-claude-sub`): Claude models on the Claude Code login of the Pi's machine (a Claude Pro or Max subscription), through the Claude Agent SDK. The Pi Roam port of `~/projects/agent-setup/packages/pi-claude-sub`. README.md says what it does for users; this file is for work on it.
+Pi Roam plugin `svx.claude-sub` (npm `pi-roam-claude-sub`): Claude models on the Claude Code login of the Pi's machine (a Claude Pro or Max subscription), through the Claude Agent SDK. README.md says what it does for users; this file is for work on it.
 
 ## Commands
 Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R="$HOME/Library/Application Support/Pi/runtime/<hash>"; PATH="$R/node/bin:$PATH" bun run check`.
@@ -15,7 +15,7 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
 ## Layout
 - Facets (Pi Roam bundles them): `contract.ts` (the kind, the plan schemas), `server.ts` (models, auth, plan reports), `worker.ts` (request code, plan reports), `web.tsx` + `web.module.css` (Settings status line and rows; the composer footer figure, which `web.module.css` moves to the row's end through `[data-composer-footer]`), `messages.ts` (en, de), `catalog.ts` (models: Pi Roam's Anthropic catalog with pi.dev's newer one over it, checked every 4 hours, saved in the server's cache folder as `svx.claude-sub/anthropic.json`), `client.ts` (the worker's side of the bridge: request building, thinking, IPC, partial message, costs).
 - `bridge/` runs in the bridge process under plain Node: `main.ts` (IPC entry), `protocol.ts` (the IPC messages; types only), `provider.ts` (routes, stream translation, billing and login errors), `session.ts` (one Claude Code process, its MCP server, its environment), `transcript.ts` (hashes, Anthropic blocks), `history.ts` (synthesized transcripts), `anchors.ts`, `relay.ts` (removes the account email, reads plan usage), `config.ts` (environment settings), `util.ts`.
-- `test/`: `provider` (scripted Claude Code), `transcript`, `relay`, `client` (fake bridge in `fixtures/`), `bridge` (the real bridge process, no Claude), `server` (`modelProviderCases`, plan reports), `imports` (the import rules below), `live` (opt-in).
+- `test/`: `provider` (scripted Claude Code), `transcript`, `relay`, `client` (fake bridge in `fixtures/`), `bridge` (the real bridge process, no Claude), `claude-code` (the real Claude Code with a stand-in for Anthropic: no account, no plan use), `server` (`modelProviderCases`, plan reports), `imports` (the import rules below), `live` (opt-in).
 
 ## Rules
 - A facet never imports the Agent SDK, the MCP SDK or `bridge/*` at runtime (only `bridge/protocol.ts` types). The facet build refuses the SDK (`import.meta.url`), and the SDK needs its files on disk. `test/imports.test.ts` checks it.
@@ -32,7 +32,7 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
   message with no request to Anthropic. `childEnv` gives it the catalog's window plus that margin
   (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), so Pi Roam's compaction comes first. After an SDK update, check that the margin
   still holds: with a stand-in for Anthropic that reports `contextWindow - 16_384` tokens, the next turn must be sent.
-- The relay's filter matches Claude Code 2.1.304's reminder text. If the live test shows `removed=0`, the text changed: update `SESSION_CONTEXT` in `bridge/relay.ts`.
+- The relay's filter matches Claude Code 2.1.355's reminder text, also inside the last tool result. If the live test shows `removed=0`, the text changed: update `SESSION_CONTEXT` in `bridge/relay.ts`.
 
 ## Gotchas
 - The catalog follows pi's model-catalog protocol, as Pi Roam's providers plugin does (`plugins/providers/pi-dev-catalog.ts`):
@@ -43,8 +43,10 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
 - Pi Roam installs npm plugins with `npm install --omit=dev --legacy-peer-deps --ignore-scripts`: no peer packages and no install scripts. The Agent SDK bundles its own packages and gets its executable from an optional platform package, so it works so. `check:package` proves it.
 - An apply restarts the bridge: the Claude Code processes end, and the next request of each conversation resumes from its anchor. Anchors live in the worker's private folder (`claude-code-anchors.jsonl`).
 - Live runs leave Claude Code transcripts in `~/.claude/projects/<folder slug>/`. The live test removes its own.
-- Sven's account has extra usage off: a request that Anthropic would charge to usage credits fails with a 400 and costs nothing.
+- An account with extra usage off is safe for tests: a request that Anthropic would charge to usage credits fails with a 400 and costs nothing.
+- Pi Roam lists the models by name and starts with the first one while no default is set. A new Pi thus starts with Fable, which a Pro plan does not include. A plugin can't change this order (`ModelRows` in Pi Roam's providers plugin).
+- Pi Roam sends a request again only when its error matches pi-ai's list (`RETRYABLE_PROVIDER_ERROR_PATTERN`). The errors of a closed bridge start with "connection lost" for that reason: without it, an apply ends the runs of all other sessions.
 
-## Open (as of 2026-12-22)
-- Release: Sven picks where the public repository goes and the npm name (`pi-roam-claude-sub` was free, or a scoped name). Then add `repository`, `homepage` and `bugs` to `package.json`, run `check:package`, and Sven publishes.
-- Before the release: the usage-credits switch and the debug log as Admin switches in the provider's Settings instead of environment variables (kind version 3); the Anthropic logo instead of the generic icon; page tests for the composer figure and the Settings.
+## Open
+- The usage-credits switch and the debug log as Admin switches in the provider's Settings instead of environment variables (kind version 3).
+- Page tests for the composer figure and the Settings.
