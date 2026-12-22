@@ -1,16 +1,43 @@
 {
-	"name": "svx-claude-sub",
+	"name": "pi-roam-claude-sub",
 	"version": "0.1.0",
+	"description": "Claude models in Pi Roam on your Claude Pro or Max subscription, through the Claude Agent SDK and your Claude Code login.",
+	"keywords": [
+		"pi-roam",
+		"pi-roam-plugin",
+		"claude",
+		"claude-code",
+		"claude-agent-sdk",
+		"anthropic"
+	],
+	"license": "MIT",
+	"author": "Sven Schnieders",
 	"type": "module",
 	"exports": {
 		"./contract": "./contract.ts"
 	},
+	"files": [
+		"plugin.json",
+		"plugin.ts",
+		"contract.ts",
+		"messages.ts",
+		"catalog.ts",
+		"client.ts",
+		"server.ts",
+		"worker.ts",
+		"web.tsx",
+		"web.module.css",
+		"bridge/",
+		"README.md",
+		"CHANGELOG.md",
+		"LICENSE"
+	],
 	"engines": {
 		"node": ">=26.15.1"
 	},
 	"dependencies": {
 		"@anthropic-ai/claude-agent-sdk": "0.3.304",
-		"@modelcontextprotocol/sdk": "^1.32.0"
+		"@modelcontextprotocol/sdk": "1.32.3"
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-roam": "^1.10.0"
@@ -28,6 +55,7 @@
 		"format": "biome check --write .",
 		"check": "tsc -p . && biome check --error-on-warnings . && pi-roam plugin check .",
 		"test": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=120000 \"test/*.test.ts\"",
-		"test:page": "node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/page --test --test-timeout=120000 --test-force-exit \"test/*.test.tsx\""
+		"test:live": "CLAUDE_SUB_LIVE=1 node --disable-warning=ExperimentalWarning --import @earendil-works/pi-roam/v1/testing/register --test --test-timeout=300000 test/live.test.ts",
+		"check:package": "sh scripts/check-package.sh"
 	}
 }

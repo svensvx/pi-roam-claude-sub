@@ -1,116 +1,130 @@
-// The Claude Agent SDK host process. A Pi Roam plugin facet is bundled: it cannot contain the SDK,
-// which reads files through import.meta.url, and it has no pi-ai runtime. So the worker facet runs
-// this ordinary Node process from the plugin folder (with the plugin's installed dependencies) and
-// talks to it over Node's IPC channel. One helper per worker holds the Claude Code process pool,
-// the reminder relay and the debug log; it exits when its IPC channel closes.
+// The bridge process: it runs the Claude Agent SDK for one session's worker. Pi Roam bundles each facet of a plugin,
+// and the Agent SDK can't be bundled: it reads its own files and starts the Claude Code executable from its package.
+// So the worker forks this ordinary Node process from the plugin's folder (`client.ts`), with the plugin's installed
+// packages, and talks to it on Node's IPC channel (`protocol.ts`). The process ends when the channel closes.
+//
+// Arguments: the anchor file (in the worker's private folder).
 
-import { appendFileSync } from "node:fs";
-import type { IncomingHttpHeaders } from "node:http";
-import { resolveConfig } from "../src/config.ts";
-import { ClaudeSdkProvider, type ClaudeStreamOptions } from "../src/provider.ts";
-import { type Relay, startRelay } from "../src/relay.ts";
-import { formatUsage, type PlanUsage, parseUsageHeaders } from "../src/usage.ts";
-import type { BridgeToHelper, HelperToBridge } from "./protocol.ts";
+import { appendFileSync, readFileSync } from "node:fs";
+import type { PlanReport, PlanWindow } from "../contract.ts";
+import { AnchorRegistry } from "./anchors.ts";
+import { resolveConfig } from "./config.ts";
+import type { FromBridge, ToBridge } from "./protocol.ts";
+import { ClaudeCodeProvider } from "./provider.ts";
+import { type Relay, startRelay } from "./relay.ts";
+
+const anchorFile = process.argv[2];
+if (anchorFile === undefined || process.send === undefined) {
+	process.stderr.write("claude-sub bridge: start it from the plugin's worker, with the anchor file\n");
+	process.exit(2);
+}
 
 const config = resolveConfig(process.env);
-const debug = config.debug
-	? (msg: string) => appendFileSync(config.debug as string, `${new Date().toISOString()} ${msg}\n`)
-	: undefined;
+const debugFile = config.debug;
+const log =
+	debugFile === undefined
+		? undefined
+		: (text: string) => {
+				try {
+					appendFileSync(debugFile, `${new Date().toISOString()} ${text}\n`);
+				} catch {
+					// A debug log that can't be written must not stop a request.
+				}
+			};
 
-// Plan usage from the last Messages response, logged when the debug log is on.
-let usage: PlanUsage | undefined;
-const onMessagesResponse = (headers: IncomingHttpHeaders) => {
-	const now = parseUsageHeaders(headers);
-	if (now === undefined) return;
-	usage = now;
-	debug?.(`usage ${formatUsage(now).text}`);
+/** The app name the Agent SDK reports: the package's name and version. */
+const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+	name: string;
+	version: string;
 };
 
-// One relay for all Claude Code processes, started on first use.
+function send(message: FromBridge): void {
+	if (process.connected) process.send?.(message);
+}
+
+/** What the bridge knows about the plan now. The worker gets each change. */
+let plan: PlanReport = {};
+
+function updatePlan(change: PlanReport): void {
+	const next = { ...plan, ...change };
+	if (planKey(next) === planKey(plan)) return;
+	plan = next;
+	send({ type: "plan", plan });
+}
+
+/** What the plan shows: the login, and each window's whole percent, reset time and status. */
+function planKey(report: PlanReport): string {
+	const window = (w: PlanWindow | undefined) => w && [Math.round(w.used * 100), w.resetsAt, w.status];
+	return JSON.stringify([report.signedIn, window(report.fiveHour), window(report.sevenDay)]);
+}
+
+// One relay for all Claude Code processes, started at the first request.
 let relay: Promise<Relay> | undefined;
 const relayUrl = !config.relay
 	? undefined
 	: async () => {
 			relay ??= startRelay({
 				upstream: process.env.ANTHROPIC_BASE_URL,
-				debug,
-				onMessagesResponse,
-			}).catch((error) => {
+				...(log ? { log } : {}),
+				// Usage headers come only with an answer, so Claude Code is signed in.
+				onPlan: (usage) => updatePlan({ ...usage, signedIn: true }),
+			}).catch((error: unknown) => {
 				relay = undefined;
 				throw error;
 			});
 			return (await relay).url;
 		};
 
-const impl = new ClaudeSdkProvider({
-	...(config.pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable: config.pathToClaudeCodeExecutable } : {}),
-	...(config.maxSessions !== undefined ? { maxSessions: config.maxSessions } : {}),
-	...(config.idleMinutes !== undefined ? { idleMs: config.idleMinutes * 60_000 } : {}),
-	...(relayUrl !== undefined ? { relayUrl } : {}),
+const provider = new ClaudeCodeProvider({
+	anchors: new AnchorRegistry(anchorFile),
+	clientApp: `${pkg.name}/${pkg.version}`,
+	...(config.executable ? { executable: config.executable } : {}),
+	...(config.maxSessions ? { maxSessions: config.maxSessions } : {}),
+	...(config.idleMinutes ? { idleMs: config.idleMinutes * 60_000 } : {}),
+	...(relayUrl ? { relayUrl } : {}),
 	allowUsageCredits: config.allowUsageCredits,
-	debug,
+	...(log ? { log } : {}),
+	onSignedIn: (signedIn) => updatePlan({ signedIn }),
 });
 
-const controllers = new Map<number, AbortController>();
+/** The requests under way, by id. */
+const requests = new Map<number, AbortController>();
 
-function send(message: HelperToBridge): void {
-	if (process.connected) process.send?.(message as never);
-}
-
-function shutdown(): void {
-	impl.shutdown();
-	const closing = relay;
-	relay = undefined;
-	void closing?.then((started) => started.close()).catch(() => {});
-}
-
-process.on("message", (message: BridgeToHelper) => {
+process.on("message", (message: ToBridge) => {
 	if (message.type === "abort") {
-		controllers.get(message.id)?.abort();
+		requests.get(message.id)?.abort();
 		return;
 	}
-	if (message.type !== "stream") return;
+	if (message.type !== "request") return;
+	const { id, request } = message;
 	const controller = new AbortController();
-	controllers.set(message.id, controller);
-	const options: ClaudeStreamOptions = {
-		...(message.options as ClaudeStreamOptions),
-		signal: controller.signal,
-	};
-	void (async () => {
-		try {
-			// The model and transcript context are pi-ai's JSON values, as the worker sent them.
-			const stream = impl.streamSimple(message.model as never, message.context as never, options);
-			for await (const event of stream) send({ type: "event", id: message.id, event });
-			send({ type: "end", id: message.id });
-		} catch (error) {
-			send({
-				type: "failure",
-				id: message.id,
-				message: error instanceof Error ? error.message : String(error),
-			});
-		} finally {
-			controllers.delete(message.id);
-		}
-	})();
+	requests.set(id, controller);
+	void provider
+		.request(request, (event) => send({ type: "event", id, event }), controller.signal)
+		.finally(() => requests.delete(id));
 });
 
-process.on("disconnect", () => {
-	shutdown();
-	process.exit(0);
-});
-process.on("SIGTERM", () => {
-	shutdown();
-	process.exit(0);
-});
+let ending = false;
+
+function end(code: number): void {
+	if (ending) return;
+	ending = true;
+	process.exitCode = code;
+	provider.shutdown();
+	const closing = relay;
+	relay = undefined;
+	void closing?.then((r) => r.close()).catch(() => {});
+	// Give the Claude Code processes a moment to see their input close.
+	setTimeout(() => process.exit(code), 200).unref();
+}
+
+process.on("disconnect", () => end(0));
+process.on("SIGTERM", () => end(0));
+process.on("SIGINT", () => end(0));
 process.on("uncaughtException", (error) => {
-	process.stderr.write(`svx.claude-sub bridge: ${error.stack ?? error}\n`);
-	shutdown();
-	process.exit(1);
+	process.stderr.write(`claude-sub bridge: ${error.stack ?? String(error)}\n`);
+	end(1);
 });
 process.on("unhandledRejection", (error) => {
-	process.stderr.write(`svx.claude-sub bridge: unhandled rejection: ${String(error)}\n`);
+	process.stderr.write(`claude-sub bridge: unhandled rejection: ${String(error)}\n`);
 });
-
-send({ type: "ready" });
-
-void usage;

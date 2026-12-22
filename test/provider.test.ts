@@ -1,67 +1,40 @@
-// biome-ignore-all lint/suspicious/noExplicitAny: ported tests (SDK frames and Anthropic request blocks are untyped JSON).
-// Offline tests for the provider's event translation and routing, driven by a fake Claude Code session
-// that replays scripted SDK events.
+// The provider core with scripted Claude Code processes: the translation of Claude Code's stream into answer events,
+// the routes (live, resume, synth, fresh), busy processes, the process pool, and the failures a person can fix.
+
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import {
-	type AssistantMessage,
-	type Message,
-	type Model,
-	normalizeContext,
-	type ToolResultMessage,
-} from "@earendil-works/pi-roam/v1/worker";
-import { AnchorRegistry } from "../src/anchors.ts";
-import { resolveConfig } from "../src/config.ts";
-import { API, ClaudeSdkProvider, USAGE_CREDITS_ERROR } from "../src/provider.ts";
-import type { ClaudeSession, SessionSpec } from "../src/session.ts";
-import { childEnv } from "../src/session.ts";
-import { AsyncQueue } from "../src/util.ts";
+import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-roam/v1/worker";
+import { AnchorRegistry } from "../bridge/anchors.ts";
+import type { AnswerEvent, ClaudeRequest, TurnMessage } from "../bridge/protocol.ts";
+import { ClaudeCodeProvider, type ProviderOptions, USAGE_CREDITS_ERROR } from "../bridge/provider.ts";
+import { type ClaudeSession, childEnv, type SessionEvent, type SessionSpec } from "../bridge/session.ts";
+import type { UserBlock } from "../bridge/transcript.ts";
+import { AsyncQueue } from "../bridge/util.ts";
 
-process.env.CLAUDE_CONFIG_DIR = mkdtempSync(join(tmpdir(), "ccdir-"));
-const model = {
-	id: "claude-sonnet-5-5",
-	name: "Claude Sonnet 5.5",
-	api: API,
-	provider: "claude-sdk",
-	baseUrl: "",
-	reasoning: true,
-	input: ["text", "image"],
-	cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-	contextWindow: 1_000_000,
-	maxTokens: 128_000,
-	thinkingLevelMap: {
-		minimal: null,
-		low: "low",
-		medium: "medium",
-		high: "high",
-		xhigh: "xhigh",
-		max: "max",
-		off: null,
-	},
-} as unknown as Model<any>;
-const tools = [
-	{
-		name: "read",
-		description: "Read a file",
-		parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
-	},
-];
+// Synthesized transcripts go to a folder of the test's own.
+process.env.CLAUDE_CONFIG_DIR = mkdtempSync(join(tmpdir(), "claude-config-"));
+
 const SYSTEM = "system prompt";
+const TOOLS = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: {} } }];
 
-// ---- SDK event builders --------------------------------------------------------------------
+// ---- Claude Code's stream ------------------------------------------------------------------------------------------
 
-type Block = { text: string } | { tool: string; id: string; args: object };
+type Scripted = { text: string } | { tool: string; id: string; args: object };
+
 const usage = (input: number, output: number, cacheRead = 0, cacheWrite = 0) => ({
 	input_tokens: input,
 	output_tokens: output,
 	cache_read_input_tokens: cacheRead,
 	cache_creation_input_tokens: cacheWrite,
 });
-const ev = (event: object) => ({ type: "stream_event", event, parent_tool_use_id: null });
-function apiMessage(id: string, blocks: Block[], stop: string, u = usage(10, 5, 100, 1)): object[] {
+
+const ev = (event: object) => ({ type: "stream_event", event, parent_tool_use_id: null, uuid: "e", session_id: "s" });
+
+/** One API response as Claude Code streams it. */
+function apiMessage(id: string, blocks: Scripted[], stop: string, u = usage(10, 5, 100, 1)): object[] {
 	const out: object[] = [
 		ev({ type: "message_start", message: { id, model: "claude-sonnet-5-5", usage: { ...u, output_tokens: 1 } } }),
 	];
@@ -91,118 +64,137 @@ function apiMessage(id: string, blocks: Block[], stop: string, u = usage(10, 5, 
 	out.push(ev({ type: "message_stop" }));
 	return out;
 }
-const result = { type: "result", subtype: "success", is_error: false };
 
-// ---- Fake session ---------------------------------------------------------------------------
+const result = { type: "result", subtype: "success", is_error: false, result: "" };
+
+/** The SDK's frame of a complete API message: it carries the transcript entry's uuid. */
+const entry = (messageId: string, uuid: string) => ({
+	type: "assistant",
+	uuid,
+	parent_tool_use_id: null,
+	message: { id: messageId, content: [] },
+	session_id: "s",
+});
+
+// ---- A scripted Claude Code process ----------------------------------------------------------------------------------
 
 class FakeSession implements ClaudeSession {
+	readonly spec: SessionSpec;
 	readonly sessionId: string;
-	readonly systemPrompt: string;
 	model: string;
 	chain: string;
 	count: number;
 	awaiting = new Set<string>();
-	servedByClaude = new Set<string>();
+	readonly servedByClaude = new Set<string>();
 	dead = false;
 	busy = false;
 	lastUsed = Date.now();
-	readonly events = new AsyncQueue<any>();
+	readonly events = new AsyncQueue<SessionEvent>();
 	readonly exited: Promise<void>;
-	private markExited!: () => void;
-	readonly sent: any[][] = [];
+	readonly stderr = "";
+	readonly sent: UserBlock[][] = [];
 	readonly delivered: ToolResultMessage[] = [];
 	interrupted = false;
-	stderr = "";
-
-	readonly spec: SessionSpec;
-	private readonly script: object[][];
+	readonly #script: object[][];
+	readonly #entries = new Map<string, string>();
+	#markExited!: () => void;
 
 	constructor(spec: SessionSpec, chain: string, count: number, script: object[][]) {
 		this.spec = spec;
-		this.script = script;
+		this.#script = script;
 		this.sessionId = spec.resume?.sessionId ?? `fake-${Math.random().toString(36).slice(2)}`;
-		this.systemPrompt = spec.systemPrompt;
 		this.model = spec.model;
 		this.chain = chain;
 		this.count = count;
-		this.exited = new Promise((r) => {
-			this.markExited = r;
+		this.exited = new Promise((resolve) => {
+			this.#markExited = resolve;
 		});
 	}
-	private readonly entryUuids = new Map<string, string>();
-	private reply(): void {
-		for (const e of this.script.shift() ?? []) {
-			const sdkMessage = e as any;
-			if (
-				sdkMessage.type === "assistant" &&
-				!sdkMessage.parent_tool_use_id &&
-				sdkMessage.message?.id &&
-				sdkMessage.uuid
-			)
-				this.entryUuids.set(sdkMessage.message.id, sdkMessage.uuid);
-			this.events.push(e);
+
+	#reply(): void {
+		for (const e of this.#script.shift() ?? []) {
+			const m = e as { type: string; uuid?: string; message?: { id?: string } };
+			if (m.type === "assistant" && m.message?.id && m.uuid) this.#entries.set(m.message.id, m.uuid);
+			this.events.push(e as SessionEvent);
 		}
 	}
-	send(content: any[]): void {
+
+	send(content: UserBlock[]): void {
 		this.sent.push(content);
-		this.reply();
+		this.#reply();
 	}
+
 	deliver(r: ToolResultMessage): void {
 		this.delivered.push(r);
 		this.awaiting.delete(r.toolCallId);
-		if (this.awaiting.size === 0) this.reply();
+		if (this.awaiting.size === 0) this.#reply();
 	}
-	async setModel(m: string) {
-		this.model = m;
-	}
+
 	async entryUuid(messageId: string) {
-		return this.entryUuids.get(messageId);
+		return this.#entries.get(messageId);
 	}
+
+	async setModel(model: string) {
+		this.model = model;
+	}
+
 	async interrupt() {
 		this.interrupted = true;
 	}
+
 	close(): void {
 		this.dead = true;
 		this.events.close();
-		this.markExited();
+		this.#markExited();
 	}
 }
 
 function harness(
 	script: object[][],
-	registry = new AnchorRegistry(join(mkdtempSync(join(tmpdir(), "anch-")), "a.jsonl")),
-	opts: object = {},
+	options: Partial<ProviderOptions> & { folder?: string; anchors?: AnchorRegistry } = {},
 ) {
-	const cwd = mkdtempSync(join(tmpdir(), "cwd-"));
+	const folder = options.folder ?? mkdtempSync(join(tmpdir(), "folder-"));
+	const anchors = options.anchors ?? new AnchorRegistry(join(mkdtempSync(join(tmpdir(), "anchors-")), "a.jsonl"));
 	const created: FakeSession[] = [];
-	const forkCalls: { sessionId: string; cwd: string; at: string }[] = [];
-	const provider = new ClaudeSdkProvider({
-		registry,
-		cwd: () => cwd,
-		forkSession: async (sessionId: string, forkCwd: string, at: string) => {
-			forkCalls.push({ sessionId, cwd: forkCwd, at });
+	const forks: { sessionId: string; folder: string; at: string }[] = [];
+	const signedIn: boolean[] = [];
+	const provider = new ClaudeCodeProvider({
+		anchors,
+		clientApp: "test/0",
+		forkSession: async (sessionId, forkFolder, at) => {
+			forks.push({ sessionId, folder: forkFolder, at });
 			return { sessionId: `fork-${sessionId}` };
 		},
-		...opts,
+		onSignedIn: (value) => signedIn.push(value),
+		...options,
 		createSession: (spec, chain, count) => {
 			const s = new FakeSession(spec, chain, count, script);
 			created.push(s);
 			return s;
 		},
 	});
-	const call = async (messages: Message[], signal?: AbortSignal) => {
-		const s = provider.streamSimple(model, normalizeContext({ systemPrompt: SYSTEM, tools, messages }), {
-			reasoning: "medium" as any,
-			signal,
-		});
-		const msg = (await s.result()) as AssistantMessage;
-		return { msg, route: provider.lastRoute };
+	const call = async (messages: TurnMessage[], signal?: AbortSignal, model = "claude-sonnet-5-5") => {
+		const events: AnswerEvent[] = [];
+		const request: ClaudeRequest = {
+			model,
+			maxTokens: 128_000,
+			systemPrompt: SYSTEM,
+			tools: TOOLS,
+			messages,
+			thinking: { type: "adaptive", effort: "medium" },
+			noCache: false,
+			folder,
+		};
+		await provider.request(request, (e) => events.push(e), signal);
+		const end = events.at(-1);
+		assert.ok(end?.type === "done" || end?.type === "error", "the answer ends with done or error");
+		return { msg: end.message, route: provider.lastRoute, events };
 	};
-	return { provider, created, call, cwd, registry, forkCalls };
+	return { provider, created, call, folder, anchors, forks, signedIn };
 }
 
-const user = (text: string): Message => ({ role: "user", content: text, timestamp: 1 });
-const toolResult = (id: string, text: string): Message => ({
+const user = (text: string): UserMessage => ({ role: "user", content: text, timestamp: 1 });
+const toolResult = (id: string, text: string): ToolResultMessage => ({
 	role: "toolResult",
 	toolCallId: id,
 	toolName: "read",
@@ -210,8 +202,9 @@ const toolResult = (id: string, text: string): Message => ({
 	isError: false,
 	timestamp: 1,
 });
-const text = (m: AssistantMessage) => m.content.map((c: any) => c.text ?? "").join("");
-const foreignAssistant = (
+const update = (content: string): TurnMessage => ({ role: "system", content, timestamp: 2 });
+const text = (m: AssistantMessage) => m.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+const foreign = (
 	content: AssistantMessage["content"],
 	stopReason: AssistantMessage["stopReason"],
 ): AssistantMessage => ({
@@ -231,32 +224,71 @@ const foreignAssistant = (
 	stopReason,
 	timestamp: 1,
 });
+const reply = (id: string) => [...apiMessage(id, [{ text: id }], "end_turn"), result];
+const running = (h: ReturnType<typeof harness>) => h.created.filter((s) => !s.dead).length;
+const pause = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// ---- Event translation ----------------------------------------------------------------------
+// ---- Events -----------------------------------------------------------------------------------------------------------
+
+describe("answer events", () => {
+	it("reports each piece of text once, as start, block, delta, end and done", async () => {
+		const h = harness([
+			[...apiMessage("m1", [{ text: "hello" }, { tool: "read", id: "toolu_1", args: { p: 1 } }], "tool_use")],
+		]);
+		const a = await h.call([user("hi")]);
+		assert.deepEqual(
+			a.events.map((e) => e.type),
+			["start", "block", "delta", "end", "block", "delta", "end", "done"],
+		);
+		assert.deepEqual(a.events[1], { type: "block", index: 0, block: { type: "text", text: "" } });
+		assert.deepEqual(a.events[2], { type: "delta", index: 0, delta: "hello" });
+		assert.deepEqual(a.events[6], {
+			type: "end",
+			index: 1,
+			block: { type: "toolCall", id: "toolu_1", name: "read", arguments: { p: 1 } },
+		});
+	});
+
+	it("starts a retried response's block at the index of the broken one", async () => {
+		const broken = apiMessage("m1", [{ text: "garbled" }], "end_turn").slice(0, 3);
+		const h = harness([[...broken, ...apiMessage("m1b", [{ text: "clean" }], "end_turn"), result]]);
+		const a = await h.call([user("hi")]);
+		assert.equal(text(a.msg), "clean");
+		const blocks = a.events.filter((e) => e.type === "block");
+		assert.deepEqual(
+			blocks.map((e) => e.index),
+			[0, 0],
+			"the retry's block replaces the broken one",
+		);
+	});
+});
+
+// ---- Translation ------------------------------------------------------------------------------------------------------
 
 describe("event translation", () => {
-	it("runs a tool loop on one live session", async () => {
+	it("runs a tool loop on one live process", async () => {
 		const h = harness([
 			apiMessage("m1", [{ tool: "read", id: "toolu_1", args: { path: "a.txt" } }], "tool_use"),
 			[...apiMessage("m2", [{ text: "done" }], "end_turn"), result],
 		]);
-		const hist: Message[] = [user("read a.txt")];
-		const a1 = await h.call(hist);
+		const history: TurnMessage[] = [user("read a.txt")];
+		const a1 = await h.call(history);
 		assert.equal(a1.route, "fresh");
 		assert.equal(a1.msg.stopReason, "toolUse");
 		assert.deepEqual(a1.msg.content, [
 			{ type: "toolCall", id: "toolu_1", name: "read", arguments: { path: "a.txt" } },
 		]);
-		hist.push(a1.msg, toolResult("toolu_1", "hello"));
-		const a2 = await h.call(hist);
+		history.push(a1.msg, toolResult("toolu_1", "hello"));
+		const a2 = await h.call(history);
 		assert.equal(a2.route, "live");
 		assert.equal(h.created.length, 1);
-		assert.equal(h.created[0].delivered[0].toolCallId, "toolu_1");
+		assert.equal(h.created[0]!.delivered[0]!.toolCallId, "toolu_1");
 		assert.equal(text(a2.msg), "done");
 		assert.equal(a2.msg.stopReason, "stop");
+		assert.deepEqual(h.signedIn, [true, true]);
 	});
 
-	it("folds Claude Code's own continuation of a turn into the same message (F2)", async () => {
+	it("folds Claude Code's own continuation of a turn into one message", async () => {
 		const h = harness([
 			[
 				...apiMessage("m1", [{ text: "part one, " }], "max_tokens", usage(10, 50, 100, 2)),
@@ -265,26 +297,22 @@ describe("event translation", () => {
 			],
 			[...apiMessage("m3", [{ text: "second answer" }], "end_turn"), result],
 		]);
-		const hist: Message[] = [user("long answer please")];
-		const a1 = await h.call(hist);
+		const history: TurnMessage[] = [user("long answer please")];
+		const a1 = await h.call(history);
 		assert.equal(text(a1.msg), "part one, part two");
 		assert.equal(a1.msg.stopReason, "stop");
 		assert.equal(a1.msg.usage.output, 70);
 		assert.equal(a1.msg.usage.input, 13);
 		assert.equal(a1.msg.usage.cacheRead, 220);
 		assert.equal(a1.msg.usage.cacheWrite, 6);
-		assert.equal(
-			a1.msg.usage.totalTokens,
-			3 + 20 + 120 + 4,
-			"totalTokens is the context size of the last response, which pi uses for compaction",
-		);
-		hist.push(a1.msg, user("next"));
-		const a2 = await h.call(hist);
+		assert.equal(a1.msg.usage.totalTokens, 3 + 20 + 120 + 4, "the context size of the last response");
+		history.push(a1.msg, user("next"));
+		const a2 = await h.call(history);
 		assert.equal(a2.route, "live");
-		assert.equal(text(a2.msg), "second answer", "the next turn gets its own response, not leftovers");
+		assert.equal(text(a2.msg), "second answer", "the next turn gets its own response");
 	});
 
-	it("ends at a tool call even when it follows a continuation", async () => {
+	it("ends at a tool call that follows a continuation", async () => {
 		const h = harness([
 			[
 				...apiMessage("m1", [{ text: "thinking out loud" }], "max_tokens"),
@@ -299,14 +327,7 @@ describe("event translation", () => {
 		);
 	});
 
-	it("keeps only the retry when a response restarts mid-stream", async () => {
-		const unfinished = apiMessage("m1", [{ text: "garbled" }], "end_turn").slice(0, 3); // start, block start, delta
-		const h = harness([[...unfinished, ...apiMessage("m1b", [{ text: "clean" }], "end_turn"), result]]);
-		const a = await h.call([user("hi")]);
-		assert.equal(text(a.msg), "clean");
-	});
-
-	it("property: folded text and usage are the concatenation and sum of every response in the turn", async () => {
+	it("folds text and usage of every response of a turn (property)", async () => {
 		let seed = 7;
 		const rand = (n: number) => {
 			seed = (seed * 1103515245 + 12345) % 2 ** 31;
@@ -320,7 +341,7 @@ describe("event translation", () => {
 					`m${i}`,
 					[{ text: p }],
 					i === parts.length - 1 ? "end_turn" : "max_tokens",
-					usage(1, outs[i], 0, 0),
+					usage(1, outs[i]!, 0, 0),
 				),
 			);
 			const h = harness([[...events, result]]);
@@ -333,7 +354,7 @@ describe("event translation", () => {
 		}
 	});
 
-	it("reports an error result and drops the session", async () => {
+	it("reports an error result and closes the process", async () => {
 		const h = harness([
 			[{ type: "result", subtype: "error_during_execution", is_error: true, errors: ["boom"] }],
 			[...apiMessage("m2", [{ text: "ok" }], "end_turn"), result],
@@ -341,356 +362,285 @@ describe("event translation", () => {
 		const a = await h.call([user("hi")]);
 		assert.equal(a.msg.stopReason, "error");
 		assert.match(a.msg.errorMessage ?? "", /boom/);
-		assert.equal(h.created[0].dead, true);
+		assert.equal(h.created[0]!.dead, true);
 	});
 
-	it("aborts: interrupts Claude Code, closes the session and does not reuse it", async () => {
+	it("aborts: interrupts Claude Code, closes the process and does not use it again", async () => {
 		const h = harness([
 			[ev({ type: "message_start", message: { id: "m1", model: "x", usage: usage(1, 1) } })],
 			[...apiMessage("m2", [{ text: "fresh" }], "end_turn"), result],
 		]);
 		const ac = new AbortController();
-		const p = h.call([user("hi")], ac.signal);
-		await new Promise((r) => setTimeout(r, 20));
+		const pending = h.call([user("hi")], ac.signal);
+		await pause(20);
 		ac.abort();
-		const a = await p;
+		const a = await pending;
 		assert.equal(a.msg.stopReason, "aborted");
-		assert.equal(h.created[0].interrupted, true);
-		assert.equal(h.created[0].dead, true);
+		assert.equal(h.created[0]!.interrupted, true);
+		assert.equal(h.created[0]!.dead, true);
 		const b = await h.call([user("hi")]);
 		assert.equal(h.created.length, 2);
 		assert.equal(text(b.msg), "fresh");
 	});
+
+	it("refuses a conversation that ends with an answer", async () => {
+		const h = harness([]);
+		const a = await h.call([user("hi"), foreign([{ type: "text", text: "hey" }], "stop")]);
+		assert.equal(a.msg.stopReason, "error");
+		assert.equal(h.created.length, 0);
+	});
 });
 
-// ---- Routing ----------------------------------------------------------------------------------
+// ---- Routes -----------------------------------------------------------------------------------------------------------
 
-describe("routing", () => {
-	it("forks at the uuid streamed with the assistant message, without reading its transcript", async () => {
-		const streamedAssistant = {
-			type: "assistant",
-			uuid: "uuid-streamed",
-			parent_tool_use_id: null,
-			message: { id: "msg_A" },
-		};
-		const h = harness([[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), streamedAssistant, result]]);
-		const hist: Message[] = [user("one")];
-		const a1 = await h.call(hist);
-		h.provider.shutdown();
-		const sid = h.created[0].sessionId;
-		const h2 = harness([[...apiMessage("msg_B", [{ text: "second" }], "end_turn"), result]], h.registry);
-		(h2 as any).provider.opts.cwd = () => h.cwd;
-		hist.push(a1.msg, user("two"));
-		const a2 = await h2.call(hist);
-		assert.equal(a2.route, "resume");
-		assert.deepEqual(h2.forkCalls, [{ sessionId: sid, cwd: h.cwd, at: "uuid-streamed" }]);
-		assert.deepEqual(h2.created[0].spec.resume, { sessionId: `fork-${sid}` });
-		assert.equal(text(a2.msg), "second");
+describe("routes", () => {
+	it("keeps the live process when the prompt changes later: the change goes in as a reminder", async () => {
+		const h = harness([reply("m1"), reply("m2")]);
+		const a1 = await h.call([user("one")]);
+		const a2 = await h.call([
+			user("one"),
+			a1.msg,
+			update('Updated system prompt section "where":\n\nhere'),
+			user("two"),
+		]);
+		assert.equal(a2.route, "live");
+		assert.equal(h.created.length, 1);
+		assert.deepEqual(h.created[0]!.sent[1], [
+			{
+				type: "text",
+				text: '<system-reminder>\nUpdated system prompt section "where":\n\nhere\n</system-reminder>',
+			},
+			{ type: "text", text: "two" },
+		]);
 	});
 
-	it("falls back to resuming the source session when forking its transcript fails", async () => {
-		const streamedAssistant = {
-			type: "assistant",
-			uuid: "uuid-A",
-			parent_tool_use_id: null,
-			message: { id: "msg_A" },
-		};
-		const h = harness([[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), streamedAssistant, result]]);
-		const hist: Message[] = [user("one")];
-		const a1 = await h.call(hist);
+	it("forks at the uuid streamed with the assistant message", async () => {
+		const h = harness([
+			[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), entry("msg_A", "uuid-streamed"), result],
+		]);
+		const a1 = await h.call([user("one")]);
 		h.provider.shutdown();
-		const sid = h.created[0].sessionId;
-		const h2 = harness([[...apiMessage("msg_B", [{ text: "second" }], "end_turn"), result]], h.registry, {
+		const sid = h.created[0]!.sessionId;
+		const h2 = harness([reply("msg_B")], { anchors: h.anchors, folder: h.folder });
+		const a2 = await h2.call([user("one"), a1.msg, user("two")]);
+		assert.equal(a2.route, "resume");
+		assert.deepEqual(h2.forks, [{ sessionId: sid, folder: h.folder, at: "uuid-streamed" }]);
+		assert.deepEqual(h2.created[0]!.spec.resume, { sessionId: `fork-${sid}` });
+		assert.equal(text(a2.msg), "msg_B");
+	});
+
+	it("resumes the source transcript when its fork fails", async () => {
+		const h = harness([[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), entry("msg_A", "uuid-A"), result]]);
+		const a1 = await h.call([user("one")]);
+		h.provider.shutdown();
+		const sid = h.created[0]!.sessionId;
+		const h2 = harness([reply("msg_B")], {
+			anchors: h.anchors,
+			folder: h.folder,
 			forkSession: async () => {
 				throw new Error("fork unavailable");
 			},
 		});
-		(h2 as any).provider.opts.cwd = () => h.cwd;
-		hist.push(a1.msg, user("two"));
-		const a2 = await h2.call(hist);
+		const a2 = await h2.call([user("one"), a1.msg, user("two")]);
 		assert.equal(a2.route, "resume");
-		assert.deepEqual(h2.created[0].spec.resume, { sessionId: sid, at: "uuid-A" });
-		assert.equal(text(a2.msg), "second");
+		assert.deepEqual(h2.created[0]!.spec.resume, { sessionId: sid, at: "uuid-A" });
 	});
 
-	it("synthesizes a session for history from another provider", async () => {
-		const h = harness([[...apiMessage("m", [{ text: "ok" }], "end_turn"), result]]);
-		const foreign = {
-			role: "assistant",
-			content: [{ type: "text", text: "hi from gpt" }],
-			api: "openai-responses",
-			provider: "openai",
-			model: "gpt",
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: 1,
-		} as AssistantMessage;
-		const a = await h.call([user("hello"), foreign, user("continue")]);
-		assert.equal(a.route, "synth");
-		assert.ok(h.created[0].spec.resume?.at);
-		assert.deepEqual(h.created[0].sent[0], [{ type: "text", text: "continue" }]);
+	it("does not resume an anchor of another folder", async () => {
+		const h = harness([[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), entry("msg_A", "uuid-A"), result]]);
+		const a1 = await h.call([user("one")]);
+		h.provider.shutdown();
+		const h2 = harness([reply("msg_B")], { anchors: h.anchors });
+		const a2 = await h2.call([user("one"), a1.msg, user("two")]);
+		assert.equal(a2.route, "synth");
+		assert.deepEqual(h2.forks, []);
 	});
 
-	it("sends the current system prompt after a mid-session switch from another provider", async () => {
-		const h = harness([[...apiMessage("m", [{ text: "ok" }], "end_turn"), result]]);
-		const ctx = normalizeContext({
-			tools,
-			messages: [user("hello"), foreignAssistant([{ type: "text", text: "hi from gpt" }], "stop")],
-		});
-		// pi's default prompt leads the session; switching to a claude-sdk model replaces the preamble.
-		Object.assign(ctx.messages[0], { sections: { preamble: "<pi default prompt>", cwd: "<cwd>" } });
-		ctx.messages.push(
-			{ role: "system", content: "", sections: { preamble: "<claude prompt>" }, timestamp: 2 },
+	it("synthesizes a transcript for history from another provider", async () => {
+		const h = harness([reply("m")]);
+		const a = await h.call([
+			user("hello"),
+			foreign([{ type: "text", text: "hi from gpt" }], "stop"),
 			user("continue"),
-		);
-		const a = (await h.provider
-			.streamSimple(model, ctx, { reasoning: "medium" as any })
-			.result()) as AssistantMessage;
-		assert.equal(text(a), "ok");
-		assert.equal(h.provider.lastRoute, "synth");
-		const prompt = h.created[0].spec.systemPrompt;
-		assert.ok(prompt.includes("<claude prompt>") && prompt.includes("<cwd>"), prompt);
-		assert.ok(!prompt.includes("<pi default prompt>"), "pi's default prompt is not what Claude Code sends");
-		assert.deepEqual(
-			h.created[0].sent[0],
-			[{ type: "text", text: "continue" }],
-			"the prompt change is not repeated as a reminder",
-		);
+		]);
+		assert.equal(a.route, "synth");
+		assert.ok(h.created[0]!.spec.resume?.at);
+		assert.deepEqual(h.created[0]!.sent[0], [{ type: "text", text: "continue" }]);
 	});
 
 	it("synthesizes, instead of resuming past them, another provider's turns after a switch back", async () => {
-		const streamedAssistant = {
-			type: "assistant",
-			uuid: "uuid-A",
-			parent_tool_use_id: null,
-			message: { id: "msg_A" },
-		};
-		const h = harness([[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), streamedAssistant, result]]);
+		const h = harness([[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), entry("msg_A", "uuid-A"), result]]);
 		const a1 = await h.call([user("one")]);
 		h.provider.shutdown();
-		const h2 = harness([[...apiMessage("msg_B", [{ text: "second" }], "end_turn"), result]], h.registry);
-		(h2 as any).provider.opts.cwd = () => h.cwd;
-		const hist: Message[] = [
+		const h2 = harness([reply("msg_B")], { anchors: h.anchors, folder: h.folder });
+		const a2 = await h2.call([
 			user("one"),
 			a1.msg,
 			user("two"),
-			foreignAssistant([{ type: "toolCall", id: "call_1", name: "read", arguments: { path: "x" } }], "toolUse"),
+			foreign([{ type: "toolCall", id: "call_1", name: "read", arguments: { path: "x" } }], "toolUse"),
 			toolResult("call_1", "x contents"),
-			foreignAssistant([{ type: "text", text: "x says hi" }], "stop"),
+			foreign([{ type: "text", text: "x says hi" }], "stop"),
 			user("three"),
-		];
-		const a2 = await h2.call(hist);
+		]);
 		assert.equal(a2.route, "synth", "the anchor before the other provider's turns is not resumed");
-		assert.deepEqual(h2.forkCalls, []);
-		assert.deepEqual(
-			h2.created[0].sent[0],
-			[{ type: "text", text: "three" }],
-			"no orphaned tool result reaches Claude Code",
-		);
-		assert.equal(text(a2.msg), "second");
+		assert.deepEqual(h2.forks, []);
+		assert.deepEqual(h2.created[0]!.sent[0], [{ type: "text", text: "three" }], "no tool result without its call");
 	});
 
-	it("never attaches a second concurrent request to a busy session (F4)", async () => {
-		const h = harness([[], [...apiMessage("m2", [{ text: "b" }], "end_turn"), result]]);
+	it("never gives a busy process to a second request", async () => {
+		const h = harness([[], reply("b")]);
 		const ac = new AbortController();
 		const first = h.call([user("same")], ac.signal);
-		await new Promise((r) => setTimeout(r, 10));
+		await pause();
 		const second = await h.call([user("same")]);
-		assert.equal(h.created.length, 2, "the busy session was not shared");
+		assert.equal(h.created.length, 2, "the busy process was not shared");
 		assert.equal(text(second.msg), "b");
 		ac.abort();
 		await first;
 	});
 });
 
-// ---- Configuration, environment, models ------------------------------------------------------
+// ---- Busy processes and the pool ----------------------------------------------------------------------------------------
 
-describe("busy sessions", () => {
-	it("a resume never closes a session another call is reading (R5)", async () => {
-		const h = harness([
-			[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), result],
-			[],
-			[...apiMessage("msg_C", [{ text: "other branch" }], "end_turn"), result],
-		]);
+describe("busy processes", () => {
+	it("a resume never closes a process that another request reads", async () => {
+		const h = harness([reply("msg_A"), [], reply("msg_C")]);
 		const a1 = await h.call([user("one")]);
 		const ac = new AbortController();
-		const pending = h.call([user("one"), a1.msg, user("two")], ac.signal); // stays busy: no reply scripted
-		await new Promise((r) => setTimeout(r, 10));
+		const pending = h.call([user("one"), a1.msg, user("two")], ac.signal); // no reply: stays busy
+		await pause();
 		const b = await h.call([user("one"), a1.msg, user("branch")]);
-		assert.equal(h.created[0].dead, false, "the busy session survived");
+		assert.equal(h.created[0]!.dead, false, "the busy process lives");
 		assert.equal(h.created.length, 2);
-		assert.equal(text(b.msg), "other branch");
+		assert.equal(text(b.msg), "msg_C");
 		ac.abort();
 		await pending;
 	});
 
-	it("is busy from the moment it is selected, even while the model switch is pending (R2)", async () => {
-		const h = harness([
-			[...apiMessage("m1", [{ text: "a" }], "end_turn"), result],
-			[...apiMessage("m2", [{ text: "b" }], "end_turn"), result],
-			[...apiMessage("m3", [{ text: "c" }], "end_turn"), result],
-		]);
+	it("is busy from the moment it is chosen, also while its model switch waits", async () => {
+		const h = harness([reply("m1"), reply("m2"), reply("m3")]);
 		const a1 = await h.call([user("one")]);
 		let release!: () => void;
-		h.created[0].setModel = (m: string) =>
-			new Promise<void>((r) => {
+		h.created[0]!.setModel = (model: string) =>
+			new Promise<void>((resolve) => {
 				release = () => {
-					h.created[0].model = m;
-					r();
+					h.created[0]!.model = model;
+					resolve();
 				};
 			});
-		const opus = { ...model, id: "claude-opus-5-5" } as Model<any>;
-		const hist = [user("one"), a1.msg, user("two")];
-		const first = h.provider
-			.streamSimple(opus, normalizeContext({ systemPrompt: SYSTEM, tools, messages: hist }), {
-				reasoning: "medium" as any,
-			})
-			.result();
-		await new Promise((r) => setTimeout(r, 10));
-		const second = h.provider
-			.streamSimple(opus, normalizeContext({ systemPrompt: SYSTEM, tools, messages: hist }), {
-				reasoning: "medium" as any,
-			})
-			.result();
-		await new Promise((r) => setTimeout(r, 10));
+		const history = [user("one"), a1.msg, user("two")];
+		const first = h.call(history, undefined, "claude-opus-5-5");
+		await pause();
+		const second = h.call(history, undefined, "claude-opus-5-5");
+		await pause();
 		release();
 		await Promise.all([first, second]);
-		assert.equal(h.created.length, 2, "the second call did not share the session being switched");
+		assert.equal(h.created.length, 2, "the second request did not share the process that switched");
 	});
 
-	it("eviction and the idle sweep skip busy sessions (R3)", async () => {
-		const h = harness([[], [], [...apiMessage("m", [{ text: "c" }], "end_turn"), result]]);
-		(h.provider as any).opts.maxSessions = 1;
+	it("a failed model switch closes the process instead of leaving it busy", async () => {
+		const h = harness([reply("m1"), reply("m2")]);
+		const a1 = await h.call([user("one")]);
+		h.created[0]!.setModel = async () => {
+			throw new Error("switch failed");
+		};
+		const failed = await h.call([user("one"), a1.msg, user("two")], undefined, "claude-opus-5-5");
+		assert.equal(failed.msg.stopReason, "error");
+		assert.equal(h.created[0]!.dead, true);
+		assert.equal(h.created[0]!.busy, false);
+		const again = await h.call([user("one"), a1.msg, user("two")]);
+		assert.equal(text(again.msg), "m2");
+	});
+
+	it("eviction and the idle sweep skip busy processes", async () => {
+		const h = harness([[], [], reply("c")], { maxSessions: 1 });
 		const ac = new AbortController();
 		const a = h.call([user("a")], ac.signal);
 		const b = h.call([user("b")], ac.signal);
-		await new Promise((r) => setTimeout(r, 10));
+		await pause();
 		assert.equal(h.created.length, 2);
-		assert.equal(h.created.filter((s) => s.dead).length, 0, "no in-flight session was evicted");
+		assert.equal(h.created.filter((s) => s.dead).length, 0, "no process of a request went");
 		ac.abort();
 		await Promise.all([a, b]);
 	});
 });
 
 describe("process lifetime", () => {
-	const reply = (id: string) => [...apiMessage(id, [{ text: id }], "end_turn"), result];
-	const running = (h: ReturnType<typeof harness>) => h.created.filter((s) => !s.dead).length;
-
-	it("a failed model switch closes the session instead of leaving it busy", async () => {
-		const h = harness([reply("m1"), reply("m2")]);
-		const a1 = await h.call([user("one")]);
-		h.created[0].setModel = async () => {
-			throw new Error("switch failed");
-		};
-		const opus = { ...model, id: "claude-opus-5-5" } as Model<any>;
-		const failed = (await h.provider
-			.streamSimple(
-				opus,
-				normalizeContext({ systemPrompt: SYSTEM, tools, messages: [user("one"), a1.msg, user("two")] }),
-				{ reasoning: "medium" as any },
-			)
-			.result()) as AssistantMessage;
-		assert.equal(failed.stopReason, "error");
-		assert.equal(h.created[0].dead, true, "the session was closed");
-		assert.equal(h.created[0].busy, false);
-		const again = await h.call([user("one"), a1.msg, user("two")]);
-		assert.equal(text(again.msg), "m2");
-	});
-
-	it("many conversations never leave more than maxSessions processes running", async () => {
+	it("keeps at most maxSessions processes after many conversations", async () => {
 		const h = harness(Array.from({ length: 40 }, (_, i) => reply(`m${i}`)));
 		for (let i = 0; i < 40; i++) await h.call([user(`conversation ${i}`)]);
 		assert.equal(h.created.length, 40);
-		assert.ok(running(h) <= 3, `${running(h)} processes still running`);
+		assert.ok(running(h) <= 3, `${running(h)} processes run`);
 	});
 
-	it("concurrent calls (parallel samples) are bounded once they finish", async () => {
+	it("keeps at most maxSessions processes after parallel requests", async () => {
 		const h = harness(Array.from({ length: 30 }, (_, i) => reply(`m${i}`)));
 		for (let round = 0; round < 10; round++)
 			await Promise.all([0, 1, 2].map((k) => h.call([user(`round ${round} sample ${k}`)])));
-		assert.ok(running(h) <= 3, `${running(h)} processes still running`);
+		assert.ok(running(h) <= 3, `${running(h)} processes run`);
 	});
 
-	it("a session whose busy flag outlived its call is still closed", async () => {
+	it("closes a process whose busy flag outlived its request", async () => {
 		const h = harness(Array.from({ length: 10 }, (_, i) => reply(`m${i}`)));
 		await h.call([user("stuck")]);
-		h.created[0].busy = true; // as if a path forgot to release it
+		h.created[0]!.busy = true; // as if a path did not release it
 		for (let i = 0; i < 6; i++) await h.call([user(`other ${i}`)]);
-		assert.equal(h.created[0].dead, true);
-		assert.ok(running(h) <= 3, `${running(h)} processes still running`);
+		assert.equal(h.created[0]!.dead, true);
+		assert.ok(running(h) <= 3, `${running(h)} processes run`);
 	});
 
-	it("an undefined idleMs (the extension's unconfigured shape) never sweeps an in-flight call", async () => {
-		const h = harness([[]], undefined, { idleMs: undefined });
+	it("does not sweep a request's process within the idle time", async () => {
+		const h = harness([[]]);
 		const ac = new AbortController();
 		const pending = h.call([user("silent")], ac.signal);
-		await new Promise((r) => setTimeout(r, 10));
+		await pause();
 		h.provider.sweep(Date.now() + 60_000);
-		assert.equal(h.created[0].dead, false, "the sweep left the in-flight session running");
+		assert.equal(h.created[0]!.dead, false);
 		ac.abort();
 		await pending;
 	});
 
-	it("the idle sweep ends a call that Claude Code stopped answering", async () => {
+	it("ends a request whose process stopped answering for longer than the idle time", async () => {
 		const h = harness([[]]);
 		const pending = h.call([user("silent")]);
-		await new Promise((r) => setTimeout(r, 10));
+		await pause();
 		h.provider.sweep(Date.now() + 21 * 60_000);
 		const r = await pending;
 		assert.equal(r.msg.stopReason, "error");
 		assert.equal(running(h), 0);
 	});
 
-	it("shutdown closes every process, pooled or not", async () => {
-		const h = harness(Array.from({ length: 5 }, (_, i) => reply(`m${i}`)));
+	it("closes an idle process that waits for tool results; the next request resumes it", async () => {
+		const h = harness([
+			[...apiMessage("m1", [{ tool: "read", id: "toolu_1", args: {} }], "tool_use"), entry("m1", "uuid-1")],
+			reply("m2"),
+		]);
+		const a1 = await h.call([user("read")]);
+		h.provider.sweep(Date.now() + 21 * 60_000);
+		assert.equal(running(h), 0, "the waiting process went");
+		const a2 = await h.call([user("read"), a1.msg, toolResult("toolu_1", "data")]);
+		assert.equal(a2.route, "resume");
+		const sent = h.created[1]!.sent[0]![0] as { type: string; tool_use_id: string };
+		assert.equal(sent.type, "tool_result");
+		assert.equal(sent.tool_use_id, "toolu_1");
+	});
+
+	it("shutdown closes every process", async () => {
+		const h = harness(
+			Array.from({ length: 5 }, (_, i) => reply(`m${i}`)),
+			{ maxSessions: 16 },
+		);
 		for (let i = 0; i < 5; i++) await h.call([user(`c${i}`)]);
-		(h.provider as any).sessions = []; // a path that lost track of the pool
 		h.provider.shutdown();
 		assert.equal(running(h), 0);
 	});
 });
 
-describe("configuration", () => {
-	it("reads the provider settings from the environment, with ranges enforced", () => {
-		assert.deepEqual(resolveConfig({}), { relay: true, allowUsageCredits: false });
-		assert.deepEqual(
-			resolveConfig({
-				PI_CLAUDE_SDK_CLAUDE_PATH: "/usr/bin/claude",
-				PI_CLAUDE_SDK_MAX_SESSIONS: "5",
-				PI_CLAUDE_SDK_IDLE_MINUTES: "30",
-				PI_CLAUDE_SDK_RELAY: "0",
-				PI_CLAUDE_SDK_ALLOW_USAGE_CREDITS: "1",
-				PI_CLAUDE_SDK_DEBUG: "/tmp/claude-sdk.log",
-			}),
-			{
-				pathToClaudeCodeExecutable: "/usr/bin/claude",
-				maxSessions: 5,
-				idleMinutes: 30,
-				relay: false,
-				allowUsageCredits: true,
-				debug: "/tmp/claude-sdk.log",
-			},
-		);
-		for (const bad of ["lots", "0", "17", "-1", "0.5"]) {
-			assert.equal(resolveConfig({ PI_CLAUDE_SDK_MAX_SESSIONS: bad }).maxSessions, undefined, bad);
-		}
-		for (const bad of ["lots", "0", "1441", "-1", "0.5"]) {
-			assert.equal(resolveConfig({ PI_CLAUDE_SDK_IDLE_MINUTES: bad }).idleMinutes, undefined, bad);
-		}
-		assert.equal(resolveConfig({ PI_CLAUDE_SDK_IDLE_MINUTES: "1440" }).idleMinutes, 1440);
-		assert.equal(resolveConfig({ PI_CLAUDE_SDK_IDLE_MINUTES: "1441" }).idleMinutes, undefined);
-	});
-});
+// ---- Environment, relay, billing, login ----------------------------------------------------------------------------------
 
-describe("child environment (F5, F6)", () => {
-	const spec = { maxOutputTokens: 1000 } as SessionSpec;
+describe("child environment", () => {
+	const spec = { maxOutputTokens: 1000, noCache: false, clientApp: "test/0" };
+
 	it("removes every switch that would move Claude Code off the subscription", () => {
 		const env = childEnv(
 			{
@@ -700,6 +650,7 @@ describe("child environment (F5, F6)", () => {
 				CLAUDE_CODE_USE_BEDROCK: "1",
 				CLAUDE_CODE_USE_VERTEX: "1",
 				CLAUDE_CODE_USE_FOUNDRY: "1",
+				CLAUDECODE: "1",
 			},
 			spec,
 		);
@@ -709,26 +660,25 @@ describe("child environment (F5, F6)", () => {
 			"CLAUDE_CODE_USE_BEDROCK",
 			"CLAUDE_CODE_USE_VERTEX",
 			"CLAUDE_CODE_USE_FOUNDRY",
+			"CLAUDECODE",
 		])
 			assert.equal(env[k], undefined, k);
 		assert.equal(env.PATH, "/bin");
 		assert.equal(env.CLAUDE_CODE_MAX_OUTPUT_TOKENS, "1000");
+		assert.equal(env.CLAUDE_AGENT_SDK_CLIENT_APP, "test/0");
+		assert.equal(env.CLAUDE_CODE_TOTAL_TOKENS_REMINDER, "off");
+		assert.equal(env.DISABLE_PROMPT_CACHING, undefined);
+		assert.equal(childEnv({}, { ...spec, noCache: true }).DISABLE_PROMPT_CACHING, "1");
 	});
-	it("turns off Claude Code's token-count reminder", () => {
-		assert.equal(childEnv({}, spec).CLAUDE_CODE_TOTAL_TOKENS_REMINDER, "off");
-	});
-	it("ignores the removed experiment switches", () => {
-		const env = childEnv({ PI_CLAUDE_SDK_EXTRA_ENV: '{"ANTHROPIC_API_KEY":"k"}' }, spec);
-		assert.equal(env.ANTHROPIC_API_KEY, undefined);
-	});
+
 	it("points Claude Code at the relay when there is one", () => {
+		const base = { ANTHROPIC_BASE_URL: "http://proxy" };
 		assert.equal(
-			childEnv({ ANTHROPIC_BASE_URL: "http://proxy" }, { ...spec, baseUrl: "http://127.0.0.1:9/r" })
-				.ANTHROPIC_BASE_URL,
+			childEnv(base, { ...spec, baseUrl: "http://127.0.0.1:9/r" }).ANTHROPIC_BASE_URL,
 			"http://127.0.0.1:9/r",
 		);
 		assert.equal(
-			childEnv({ ANTHROPIC_BASE_URL: "http://proxy" }, spec).ANTHROPIC_BASE_URL,
+			childEnv(base, spec).ANTHROPIC_BASE_URL,
 			"http://proxy",
 			"without a relay the inherited value stays",
 		);
@@ -736,15 +686,14 @@ describe("child environment (F5, F6)", () => {
 });
 
 describe("relay", () => {
-	it("gives new sessions the relay's base URL", async () => {
-		const h = harness([[...apiMessage("m1", [{ text: "hi" }], "end_turn"), result]], undefined, {
-			relayUrl: async () => "http://127.0.0.1:9/r",
-		});
+	it("gives new processes the relay's URL", async () => {
+		const h = harness([reply("m1")], { relayUrl: async () => "http://127.0.0.1:9/r" });
 		await h.call([user("hello")]);
-		assert.equal(h.created[0].spec.baseUrl, "http://127.0.0.1:9/r");
+		assert.equal(h.created[0]!.spec.baseUrl, "http://127.0.0.1:9/r");
 	});
-	it("fails the turn when the relay cannot start", async () => {
-		const h = harness([], undefined, {
+
+	it("fails the turn when the relay can't start", async () => {
+		const h = harness([], {
 			relayUrl: async () => {
 				throw new Error("listen EPERM");
 			},
@@ -756,13 +705,14 @@ describe("relay", () => {
 	});
 });
 
-describe("usage-credit guard", () => {
+describe("usage credits and limits", () => {
 	const limit = (info: object) => ({
 		type: "rate_limit_event",
 		rate_limit_info: { status: "allowed", ...info },
 		uuid: "u",
 		session_id: "s",
 	});
+
 	it("stops a turn that Anthropic charges to usage credits", async () => {
 		const h = harness([
 			[
@@ -770,37 +720,80 @@ describe("usage-credit guard", () => {
 				...apiMessage("m1", [{ text: "charged" }], "end_turn"),
 				result,
 			],
-			[...apiMessage("m2", [{ text: "ok" }], "end_turn"), result],
+			reply("ok"),
 		]);
 		const a = await h.call([user("hello")]);
 		assert.equal(a.msg.stopReason, "error");
 		assert.equal(a.msg.errorMessage, USAGE_CREDITS_ERROR);
-		assert.match(USAGE_CREDITS_ERROR, /billing/, "pi does not retry errors that name billing");
-		assert.equal(h.created[0].interrupted, true);
-		assert.equal(h.created[0].dead, true, "the session is dropped");
+		assert.match(USAGE_CREDITS_ERROR, /billing/, "Pi Roam does not retry an error that names billing");
+		assert.equal(h.created[0]!.interrupted, true);
+		assert.equal(h.created[0]!.dead, true);
 		const b = await h.call([user("hello")]);
-		assert.equal(h.created.length, 2, "the next turn starts a new process, which reports its own billing route");
+		assert.equal(h.created.length, 2, "the next turn starts a new process");
 		assert.equal(text(b.msg), "ok");
 	});
-	it("lets plan-limit turns through", async () => {
+
+	it("lets turns on the plan limits through", async () => {
 		const h = harness([
 			[
-				limit({ isUsingOverage: false, rateLimitType: "five_hour", overageStatus: "rejected" }),
+				limit({ isUsingOverage: false, rateLimitType: "five_hour" }),
 				...apiMessage("m1", [{ text: "ok" }], "end_turn"),
 				result,
 			],
 		]);
 		const a = await h.call([user("hello")]);
 		assert.equal(a.msg.stopReason, "stop");
-		assert.equal(text(a.msg), "ok");
 	});
+
 	it("lets usage-credit turns through when allowed", async () => {
 		const h = harness(
 			[[limit({ isUsingOverage: true }), ...apiMessage("m1", [{ text: "ok" }], "end_turn"), result]],
-			undefined,
-			{ allowUsageCredits: true },
+			{
+				allowUsageCredits: true,
+			},
 		);
 		const a = await h.call([user("hello")]);
 		assert.equal(a.msg.stopReason, "stop");
+	});
+
+	it("names a reached plan limit as a quota, which Pi Roam does not retry", async () => {
+		const h = harness([
+			[
+				limit({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1_900_000_000 }),
+				{
+					type: "assistant",
+					error: "rate_limit",
+					uuid: "u",
+					parent_tool_use_id: null,
+					message: { id: "x", content: [{ type: "text", text: "5-hour limit reached" }] },
+					session_id: "s",
+				},
+			],
+		]);
+		const a = await h.call([user("hello")]);
+		assert.equal(a.msg.stopReason, "error");
+		assert.match(a.msg.errorMessage ?? "", /quota exceeded/);
+		assert.match(a.msg.errorMessage ?? "", /5-hour limit reached/);
+	});
+});
+
+describe("login", () => {
+	it("says how to sign in when Claude Code is not signed in, and reports it", async () => {
+		const h = harness([
+			[
+				{
+					type: "assistant",
+					error: "authentication_failed",
+					uuid: "u",
+					parent_tool_use_id: null,
+					message: { id: "x", content: [{ type: "text", text: "Invalid API key · Please run /login" }] },
+					session_id: "s",
+				},
+			],
+		]);
+		const a = await h.call([user("hello")]);
+		assert.equal(a.msg.stopReason, "error");
+		assert.match(a.msg.errorMessage ?? "", /not signed in.*`claude`.*`\/login`/);
+		assert.deepEqual(h.signedIn, [false]);
 	});
 });

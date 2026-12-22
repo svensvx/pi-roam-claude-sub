@@ -3,5 +3,5 @@
 	"name": "svx.claude-sub",
 	"version": "0.1.0",
 	"title": "Claude Code (subscription)",
-	"description": "Claude models through the Claude Agent SDK on your Claude Code login, with Pi Roam's own agent loop, tools and prompt."
+	"description": "Claude models on your Claude Pro or Max subscription, through the Claude Agent SDK and the Claude Code login of the Pi's machine."
 }

@@ -1,82 +1,96 @@
-// biome-ignore-all lint/suspicious/noExplicitAny: test options are passed as loose pi-ai stream options.
-// The worker's bridge: a child process answers each request over Node's IPC channel, its events go
-// into a host AssistantMessageEventStream. Driven by a fake bridge script that echoes the request.
+// The real bridge process (`bridge/main.ts`), without Claude Code: it starts under plain Node, answers on the IPC channel,
+// refuses a conversation it can't continue, and ends when the channel closes. And its settings from the environment.
 
 import assert from "node:assert/strict";
-import { afterEach, it } from "node:test";
+import { type ChildProcess, fork } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { AssistantMessage, Model, TranscriptContext } from "@earendil-works/pi-roam/v1/worker";
-import { type Bridge, createBridge } from "../src/bridge.ts";
+import { resolveConfig } from "../bridge/config.ts";
+import type { AnswerEvent, ClaudeRequest, FromBridge, ToBridge } from "../bridge/protocol.ts";
 
-const FAKE = fileURLToPath(new URL("./fixtures/fake-bridge.ts", import.meta.url));
-const model = {
-	id: "claude-test",
-	name: "Claude Test",
-	api: "claude-agent-sdk",
-	provider: "claude-sdk",
-	baseUrl: "claude-agent-sdk://local",
-	reasoning: true,
-	input: ["text"],
-	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-	contextWindow: 1000,
-	maxTokens: 1000,
-} as unknown as Model<any>;
-const context = {
-	messages: [{ role: "user", content: "hi", timestamp: 1 }],
-} as unknown as TranscriptContext;
+const MAIN = fileURLToPath(new URL("../bridge/main.ts", import.meta.url));
 
-let bridge: Bridge | undefined;
-afterEach(() => {
-	bridge?.close();
-	bridge = undefined;
+function start(args: string[]): ChildProcess {
+	return fork(MAIN, args, {
+		execArgv: [],
+		stdio: ["ignore", "ignore", "pipe", "ipc"],
+		serialization: "advanced",
+		env: { ...process.env, PI_CLAUDE_SDK_RELAY: "0" },
+	});
+}
+
+const exited = (child: ChildProcess) =>
+	new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
+
+describe("bridge process", () => {
+	it("refuses a conversation that ends with an answer, without Claude Code", async () => {
+		const child = start([join(mkdtempSync(join(tmpdir(), "bridge-")), "anchors.jsonl")]);
+		const events: AnswerEvent[] = [];
+		const done = new Promise<void>((resolve, reject) => {
+			child.on("message", (m: FromBridge) => {
+				if (m.type !== "event" || m.id !== 7) return;
+				events.push(m.event);
+				if (m.event.type === "done" || m.event.type === "error") resolve();
+			});
+			// A bridge that can't start (a syntax error, a missing package) exits at once.
+			child.once("exit", (code) => reject(new Error(`the bridge exited (${code}) before it answered`)));
+		});
+		const request: ClaudeRequest = {
+			model: "claude-haiku-4-5",
+			maxTokens: 100,
+			systemPrompt: "",
+			tools: [],
+			messages: [],
+			thinking: { type: "disabled" },
+			noCache: false,
+			folder: tmpdir(),
+		};
+		child.send({ type: "request", id: 7, request } satisfies ToBridge);
+		await done;
+		assert.deepEqual(
+			events.map((e) => e.type),
+			["start", "error"],
+		);
+		const end = events[1] as Extract<AnswerEvent, { type: "error" }>;
+		assert.match(end.message.errorMessage ?? "", /must end with a user message/);
+		child.disconnect();
+		assert.equal(await exited(child), 0, "it ends when the channel closes");
+	});
+
+	it("refuses to start without its anchor file", async () => {
+		const child = start([]);
+		assert.equal(await exited(child), 2);
+	});
 });
 
-it("forwards the request's options and session folder, and returns the stream's result", async () => {
-	bridge = createBridge(FAKE, { cwd: () => "/tmp/session-folder" });
-	const stream = bridge.provider.streamSimple(model, context, { reasoning: "high" } as any);
-	const types: string[] = [];
-	for await (const event of stream) types.push(event.type);
-	const message = (await stream.result()) as AssistantMessage;
-	assert.equal(message.stopReason, "stop");
-	assert.deepEqual(types, ["start", "done"]);
-	const echo = JSON.parse((message.content[0] as { text: string }).text) as {
-		cwd: string;
-		reasoning: string;
-		firstRole: string;
-	};
-	assert.equal(echo.cwd, "/tmp/session-folder");
-	assert.equal(echo.reasoning, "high");
-	assert.equal(echo.firstRole, "user");
-});
-
-it("aborts a request in the bridge when its signal fires", async () => {
-	bridge = createBridge(FAKE, { cwd: () => undefined });
-	const controller = new AbortController();
-	const stream = bridge.provider.streamSimple(model, context, {
-		reasoning: "hold",
-		signal: controller.signal,
-	} as any);
-	// Let the bridge deliver the request, then abort it.
-	await new Promise((resolve) => setTimeout(resolve, 100));
-	controller.abort();
-	const message = (await stream.result()) as AssistantMessage;
-	assert.equal(message.stopReason, "aborted");
-	assert.equal(message.errorMessage, "Request was aborted");
-});
-
-it("answers a cache-warming replay (maxTokens 1) without a helper", async () => {
-	bridge = createBridge(FAKE, { cwd: () => undefined });
-	const stream = bridge.provider.streamSimple(model, context, { maxTokens: 1 } as any);
-	const message = (await stream.result()) as AssistantMessage;
-	assert.equal(message.stopReason, "length");
-	assert.deepEqual(message.content, []);
-});
-
-it("fails pending streams when the bridge closes", async () => {
-	bridge = createBridge(FAKE, { cwd: () => undefined });
-	const stream = bridge.provider.streamSimple(model, context, { reasoning: "hold" } as any);
-	bridge.close();
-	const message = (await stream.result()) as AssistantMessage;
-	assert.equal(message.stopReason, "error");
-	assert.equal(message.errorMessage, "Claude bridge is closed");
+describe("configuration", () => {
+	it("reads the settings from the environment, in their ranges", () => {
+		assert.deepEqual(resolveConfig({}), { relay: true, allowUsageCredits: false });
+		assert.deepEqual(
+			resolveConfig({
+				PI_CLAUDE_SDK_CLAUDE_PATH: "/usr/bin/claude",
+				PI_CLAUDE_SDK_MAX_SESSIONS: "5",
+				PI_CLAUDE_SDK_IDLE_MINUTES: "30",
+				PI_CLAUDE_SDK_RELAY: "0",
+				PI_CLAUDE_SDK_ALLOW_USAGE_CREDITS: "1",
+				PI_CLAUDE_SDK_DEBUG: "/tmp/claude-sub.log",
+			}),
+			{
+				executable: "/usr/bin/claude",
+				maxSessions: 5,
+				idleMinutes: 30,
+				relay: false,
+				allowUsageCredits: true,
+				debug: "/tmp/claude-sub.log",
+			},
+		);
+		for (const bad of ["lots", "0", "17", "-1", "0.5", " "])
+			assert.equal(resolveConfig({ PI_CLAUDE_SDK_MAX_SESSIONS: bad }).maxSessions, undefined, bad);
+		for (const bad of ["lots", "0", "1441", "-1", "0.5"])
+			assert.equal(resolveConfig({ PI_CLAUDE_SDK_IDLE_MINUTES: bad }).idleMinutes, undefined, bad);
+		assert.equal(resolveConfig({ PI_CLAUDE_SDK_IDLE_MINUTES: "1440" }).idleMinutes, 1440);
+	});
 });

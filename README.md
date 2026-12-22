@@ -1,56 +1,110 @@
 # Claude Code (subscription)
 
-Pi Roam plugin `svx.claude-sub`. It runs Claude models through the [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview), authenticated by the local Claude Code login (Claude Pro/Max subscription). Pi Roam keeps its own agent loop, tools, prompt and compaction; Claude Code serves only as the authenticated model transport.
+A Pi Roam plugin that gives your Pi the Claude models of your Claude Pro or Max subscription. The requests go through
+the [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview) with the Claude Code login of the machine
+that runs your Pi.
 
-This is the Pi Roam port of [`pi-claude-sub`](../agent-setup/packages/pi-claude-sub). The core transport (event translation, routing, anchors, relay, synthesized history) comes from there; the Pi Roam glue is new.
+Pi Roam keeps its own agent loop, tools, prompt and compaction. Claude Code is only the model transport: its own tools,
+CLAUDE.md files, memory and compaction are off.
 
 ## Requirements
 
 - Pi Roam 1.10 or newer.
-- Claude Code logged in on This device (`claude`, then `/login`). The plugin uses Claude Code's own login; it never reads pi's credentials. It clears `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and the Bedrock/Vertex/Foundry switches from Claude Code's environment, so none of them can move a request to API billing.
+- Claude Code signed in on the machine that runs your Pi: run `claude` in a terminal, then `/login`.
+- A Claude Pro or Max plan. Anthropic's terms for your plan apply to its use through the Agent SDK.
 
-## Use
+## Install and use
 
-1. Install the plugin (`pi-roam plugin install` for this folder, or **Add plugin** on the Plugins page).
-2. Open Pi's Settings, **Model provider**: a seeded thing named **Claude Code** lives in Pi. It lists the Claude models from Pi Roam's Anthropic catalog (undated ids only).
-3. Pick a model in a session's composer or with **Change model…**, for example **Claude Opus 5.5**.
+1. Install the plugin: on the Plugins page, choose **Add plugin** and enter `npm:pi-roam-claude-sub`. Or run
+   `pi-roam plugin install npm:pi-roam-claude-sub`.
+2. The plugin adds the model provider **Claude Code** to Global. Every session of your Pi can use its models.
+3. In a session, choose a model, for example **Claude Code → Claude Opus 5.5**, and a thinking level.
 
-The provider is seeded at Pi: every session's agents may use it, and an Admin at Pi may change its prompt cache settings. Turn the plugin off to remove it.
+The Settings of **Claude Code** show:
+
+- A status line: the login, or the plan usage of the last answer, for example `5h 12% · 7d 31%`. The dot is green, the
+  warning colour from 80% of a limit, and red at a limit or when Claude Code is not signed in.
+- The models, and the 5-hour and 7-day limits with their reset times.
+
+The models are those of Pi Roam's Anthropic catalog. A new Claude model comes with a Pi Roam update.
+
+## Settings
+
+All settings are optional. Pi Roam starts its server with the environment of your login shell: add the settings to
+your shell's profile (for example `export PI_CLAUDE_SDK_DEBUG=/tmp/claude-sub.log` in `~/.zprofile`), then restart Pi.
+
+| Variable | Effect |
+| --- | --- |
+| `PI_CLAUDE_SDK_ALLOW_USAGE_CREDITS=1` | Let a turn go on when Anthropic charges it to usage credits (see "Billing"). |
+| `PI_CLAUDE_SDK_RELAY=0` | No relay: Claude Code talks to Anthropic directly. The account email then stays in the model's context, and the plan usage does not show. |
+| `PI_CLAUDE_SDK_DEBUG=<file>` | Log the routes, the relay's results and the rate-limit events to this file. |
+| `PI_CLAUDE_SDK_CLAUDE_PATH=<file>` | The Claude Code executable. Default: the one that comes with the Agent SDK. |
+| `PI_CLAUDE_SDK_MAX_SESSIONS=<1-16>` | The most idle Claude Code processes of a session. Default 3. |
+| `PI_CLAUDE_SDK_IDLE_MINUTES=<1-1440>` | Close a Claude Code process after this many minutes with no request. Default 20. |
+
+## Billing and privacy
+
+- **Usage credits.** When Anthropic charges a request to usage credits (extra usage) instead of your plan limits, the
+  turn stops with a `Claude billing` error. Pi Roam does not try such a turn again.
+- **Plan limits.** When you reach a limit of your plan, the turn stops with an error that names the reset time.
+- **Account email.** Claude Code adds your account email to each request. A relay on `127.0.0.1` with a random path
+  removes it, and reads the plan usage from Anthropic's response headers. The relay forwards everything else unchanged.
+- **Identity.** The requests identify themselves as an Agent SDK app (`pi-roam-claude-sub/<version>`).
+- **A shared Pi.** The provider uses the Claude Code login of your Pi's machine, for every session of the Pi. If you
+  share your Pi, hide **Claude Code** (Disable here) in the places where other people work.
 
 ## How it works
 
-- **Server facet** (`server.ts`): the `svx.claude-sub.provider` kind implements `ModelProvider`. Its models come from pi-ai's Anthropic catalog through `loadProvider("anthropic")`; each model's definition swaps the API to `claude-agent-sdk` and the provider id to `claude-sdk`. `authorize` returns a non-empty placeholder key (Claude Code authenticates itself). No sign-in flow and no live catalog refresh.
-- **Worker facet** (`worker.ts`): contributes the kind's request code (`ModelProviderCode`) through a bridge to a helper process.
-- **Bridge process** (`bridge/main.ts`): an ordinary Node process forked from the plugin folder. Pi Roam bundles each plugin facet; the Claude Agent SDK cannot be bundled (it reads its own files through `import.meta.url`) and needs its dependencies on disk. The worker sends the model, transcript context and request options over Node's IPC channel; the helper runs `ClaudeSdkProvider` (from `src/`) with the plugin's installed `@anthropic-ai/claude-agent-sdk`, and streams assistant events back into Pi Roam's event stream. One helper per worker holds the Claude Code process pool, the reminder relay and the debug log.
-- **Same core as pi-claude-sub**: one live Claude Code process per conversation, a loopback relay that removes Claude Code's account-email reminder, the usage-credit guard, anchor-based forks on divergence and synthesized history for foreign turns. The transcript helpers and cost calculation are local copies (`src/transcript.ts`, `src/cost.ts`) so the helper needs no pi-ai runtime.
-- **Working folder**: Claude Code gets the session's location folder when it exists on This device, else the home folder. Claude Code runs no file tools here (Pi Roam's tools run through the MCP bridge), so this only shapes its environment block and where it keeps its own session files.
+```text
+Pi Roam worker ──IPC──▶ bridge process ──Agent SDK──▶ Claude Code process ──▶ relay ──▶ Anthropic
+ (worker.ts,             (bridge/main.ts:             (one per conversation,      (removes the
+  client.ts)              one per session)             Pi Roam's tools as MCP)     account email)
+```
 
-## Configuration
+- **The worker** turns each Pi Roam request into a plain request: the system prompt, the tools, the messages, and how
+  the model thinks. Later changes of the system prompt go in their place as reminders, so the cached prefix stays.
+- **The bridge** is an ordinary Node process in the plugin's folder. Pi Roam bundles the plugin's facets, and the Agent
+  SDK can't be bundled: it reads its own files and starts the Claude Code executable from its package.
+- **One Claude Code process per conversation.** The process gets Pi Roam's system prompt and Pi Roam's tools as the
+  tools of an in-process MCP server. A tool call waits in the MCP server until Pi Roam sends the tool result with the
+  next request; then the same API conversation goes on, with a warm prompt cache.
+- **A conversation that left its process** (an abort, a branch, a restart, an idle close) resumes from Claude Code's
+  own transcript: the bridge forks the transcript at the last answer, so Claude Code sends the same bytes again.
+- **History from another provider** goes in as a Claude Code transcript that the bridge writes.
 
-From the server's environment (inherited by the worker and the bridge):
+## Troubleshooting
 
-- `PI_CLAUDE_SDK_CLAUDE_PATH`: the Claude Code executable (default: the Agent SDK's bundled one).
-- `PI_CLAUDE_SDK_MAX_SESSIONS`: live Claude Code processes kept (1–16, default 3).
-- `PI_CLAUDE_SDK_IDLE_MINUTES`: close a process idle this long (1–1440, default 20).
-- `PI_CLAUDE_SDK_RELAY=0`: no reminder relay; Claude Code talks to Anthropic directly (the account email stays in the context).
-- `PI_CLAUDE_SDK_ALLOW_USAGE_CREDITS=1`: let turns continue that Anthropic charges to usage credits instead of plan limits.
-- `PI_CLAUDE_SDK_DEBUG=/path/log`: routing decisions, relay results and rate-limit events.
-- `PI_CLAUDE_SDK_ANCHORS`: the anchor file (default `~/.pi/roam/claude-sub/anchors.jsonl`).
+| Error | What to do |
+| --- | --- |
+| `Claude Code is not signed in on this machine` | Run `claude` in a terminal on the Pi's machine, then `/login`. |
+| `Claude plan usage limit reached (quota exceeded)` | Wait until the reset time in the message, or use another model. |
+| `Claude billing: ... usage credits` | See "Billing and privacy". |
+| `the Claude Code bridge stopped` | The message shows the bridge's last error lines. Check that the plugin's packages are installed, then apply again. |
+
+For more detail, set `PI_CLAUDE_SDK_DEBUG` and read the log, or read Pi's server log.
+
+## Limits
+
+- The model calls the tools `mcp__pi__<name>`. Pi Roam's tool descriptions are unchanged.
+- Claude Code adds a short preamble and an environment block (the machine, the folder, the date) to the prompt.
+- Each conversation in use has a Claude Code process. A session keeps at most 3 idle ones, and closes them after 20
+  minutes with no request.
+- Claude Code keeps its transcripts in `~/.claude/projects/`, by working folder.
 
 ## Develop
 
 ```sh
 bun install --ignore-scripts
 bun run format
-bun run check        # TypeScript, Biome, pi-roam plugin check (needs Node 26.15.1 or newer)
-bun run test         # offline tests (needs Node 26.15.1 or newer)
+bun run check            # TypeScript, Biome, pi-roam plugin check
+bun run test             # offline tests
+bun run test:live        # the bridge with real Claude Code: about 4 small Claude Haiku requests on your plan
+bun run check:package    # the npm pack, installed as Pi Roam installs it, runs the bridge
 ```
 
-The tests cover the ported core (event translation, routing, relay, anchors) and the bridge IPC, plus the `ModelProvider` contract cases from `@earendil-works/pi-roam/v1/testing`.
+The checks and tests need Node 26.15.1 or newer.
 
-## Limitations
+## License
 
-- Tool names reach the model as `mcp__pi__<name>` (Pi Roam's code-mode tools keep their own names, e.g. `mcp__pi__codemode`).
-- Claude Code adds a short preamble (billing header, SDK identity) and an environment block; the relay removes the account email.
-- Plan usage is read from Anthropic's response headers but not shown in the UI yet.
-- Using a subscription through the Agent SDK is subject to Anthropic's terms for your plan.
+MIT. The bridge's core started as [pi-claude-subscription](https://github.com/jkeskikangas/pi-claude-subscription) by
+Jarno Keskikangas.

@@ -1,10 +1,16 @@
-// biome-ignore-all lint/suspicious/noExplicitAny: ported tests (SDK frames and Anthropic request blocks are untyped JSON).
-// Offline tests for the reminder relay: the block filter, and forwarding against a local fake upstream.
+// biome-ignore-all lint/suspicious/noExplicitAny: the tests read request bodies as plain JSON.
+// The reminder relay: the block filter, the plan usage headers, and forwarding against a local fake upstream.
 import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, describe, it } from "node:test";
-import { isSessionContextReminder, rewriteBody, startRelay, stripSessionContext } from "../src/relay.ts";
+import {
+	isSessionContextReminder,
+	planHeaders,
+	rewriteBody,
+	startRelay,
+	stripSessionContext,
+} from "../bridge/relay.ts";
 
 // The block as Claude Code 2.1.304 sends it, with a placeholder address.
 const FIRST = `<system-reminder>
@@ -188,7 +194,7 @@ describe("relay forwarding", () => {
 		});
 		cleanups.push(up.close);
 		const logs: string[] = [];
-		const relay = await startRelay({ upstream: `${up.url}/run/tag`, debug: (m) => logs.push(m) });
+		const relay = await startRelay({ upstream: `${up.url}/run/tag`, log: (m) => logs.push(m) });
 		cleanups.push(relay.close);
 
 		const body = JSON.stringify({
@@ -228,17 +234,21 @@ describe("relay forwarding", () => {
 		assert.doesNotMatch(logs.join("\n"), /secret-token|example\.com/, "the log holds no credentials or content");
 	});
 
-	it("gives the response headers of Messages requests to the usage listener", async () => {
+	it("gives the plan usage of Messages responses to the listener", async () => {
 		const up = await fakeUpstream((_req, res) => {
-			res.writeHead(200, { "anthropic-ratelimit-unified-5h-utilization": "0.42" });
+			res.writeHead(200, {
+				"anthropic-ratelimit-unified-5h-utilization": "0.42",
+				"anthropic-ratelimit-unified-5h-reset": "1900000000",
+				"anthropic-ratelimit-unified-5h-status": "allowed",
+			});
 			res.end("{}");
 		});
 		cleanups.push(up.close);
-		const seen: (string | string[] | undefined)[] = [];
+		const seen: unknown[] = [];
 		const relay = await startRelay({
 			upstream: up.url,
-			onMessagesResponse: (h) => {
-				seen.push(h["anthropic-ratelimit-unified-5h-utilization"]);
+			onPlan: (plan) => {
+				seen.push(plan);
 				throw new Error("a failing listener");
 			},
 		});
@@ -247,7 +257,11 @@ describe("relay forwarding", () => {
 		assert.equal(res.status, 200, "a failing listener does not break the request");
 		assert.equal(await res.text(), "{}");
 		await fetch(`${relay.url}/v1/models`);
-		assert.deepEqual(seen, ["0.42"], "only Messages responses go to the listener");
+		assert.deepEqual(
+			seen,
+			[{ fiveHour: { used: 0.42, resetsAt: 1_900_000_000_000, status: "allowed" } }],
+			"only Messages responses go to the listener",
+		);
 	});
 
 	it("serves only requests under its secret prefix", async () => {
@@ -292,6 +306,38 @@ describe("relay forwarding", () => {
 		assert.equal(res.status, 502);
 		const j = (await res.json()) as any;
 		assert.equal(j.type, "error");
-		assert.match(j.error.message, /pi-claude-sub relay: upstream connection error/);
+		assert.match(j.error.message, /claude-sub relay: upstream connection error/);
+	});
+});
+
+describe("plan headers", () => {
+	// The headers of a real Max plan response (2026-11-25), shortened.
+	const headers = {
+		"anthropic-ratelimit-unified-status": "allowed",
+		"anthropic-ratelimit-unified-5h-status": "allowed",
+		"anthropic-ratelimit-unified-5h-utilization": "0.12",
+		"anthropic-ratelimit-unified-5h-reset": "1795615200",
+		"anthropic-ratelimit-unified-7d-status": "allowed_warning",
+		"anthropic-ratelimit-unified-7d-utilization": "0.81",
+		"anthropic-ratelimit-unified-7d-reset": "1796054400",
+	};
+
+	it("reads the 5-hour and 7-day windows", () => {
+		assert.deepEqual(planHeaders(headers), {
+			fiveHour: { used: 0.12, resetsAt: 1_795_615_200_000, status: "allowed" },
+			sevenDay: { used: 0.81, resetsAt: 1_796_054_400_000, status: "allowed_warning" },
+		});
+	});
+
+	it("reads no plan from a response without windows, and drops a status it does not know", () => {
+		assert.equal(planHeaders({ "anthropic-ratelimit-unified-status": "allowed" }), undefined);
+		assert.equal(planHeaders({}), undefined);
+		assert.deepEqual(
+			planHeaders({
+				"anthropic-ratelimit-unified-5h-utilization": "0.5",
+				"anthropic-ratelimit-unified-5h-status": "new",
+			}),
+			{ fiveHour: { used: 0.5 } },
+		);
 	});
 });

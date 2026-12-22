@@ -1,37 +1,92 @@
-// The provider kind on a session's worker: Pi Roam's pi-ai provider, whose requests go to the
-// Claude bridge process (`bridge/main.ts`). The helper runs the Claude Agent SDK on the plugin's
-// own installed dependencies; the facet bundles neither the SDK nor pi-ai's runtime.
+// The provider kind on a session's worker: the request code of the kind (pi-ai's provider over the bridge, `client.ts`)
+// and the plan reports. One bridge process per worker holds the Claude Code processes of the session's conversations;
+// it stops with the worker's object.
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { pluginFile } from "@earendil-works/chord/plugins";
-import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
-import { SessionSettings, thingHarness } from "@earendil-works/pi-roam/v1/worker/harness";
+import { BACKGROUND_CONTEXT, contribute, defineFacet } from "@earendil-works/pi-roam/v1";
+import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { createProvider, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
+import {
+	type HeldThing,
+	HeldThings,
+	type Holding,
+	SessionSettings,
+	thingHarness,
+} from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
-import { ClaudeSubKind } from "./contract.ts";
+import { Bridge } from "./client.ts";
+import { ClaudeSubKind, LOGIN_KEY, MODEL_BASE_URL, type PlanReport, PROVIDER_TYPE } from "./contract.ts";
 import { claudeSubPlugin } from "./plugin.ts";
-import { createBridge } from "./src/bridge.ts";
 
-/** The settings registry as the worker reads it (`SessionSettings`). */
-type SettingsValue = { readonly value: SessionSettings | undefined | null };
-
-/** Claude Code's working folder: the session's location folder on this machine when it exists, else the home folder. */
-function sessionFolder(settings: SettingsValue): string {
-	const now = settings.value;
-	const folder = now?.known ? now.location?.folder : undefined;
-	return folder !== undefined && existsSync(folder) ? folder : homedir();
-}
+/** The kind's part gives the agent nothing: it only holds the provider thing, for the plan reports. */
+const NOTHING = {};
 
 export default defineFacet((host, self) => {
-	thingHarness(self, ClaudeSubKind);
-	// Bound to this plugin's folder by the facet loader: the helper script to fork.
-	const scriptPath = pluginFile("bridge/main.ts");
-	contribute(host, claudeSubPlugin.id("transport"), (part) => {
+	thingHarness(self, ClaudeSubKind, () => NOTHING);
+	// The bridge's script in this plugin's folder: the facet's loader binds `pluginFile` to it.
+	const script = pluginFile("bridge/main.ts");
+	contribute(host, claudeSubPlugin.id("bridge"), (part) => {
+		const runtime = part.registry(WorkerRuntime);
 		const settings = part.registry(SessionSettings);
+		const held = part.registry(HeldThings);
 		const bridge = part.open(
-			async () => createBridge(scriptPath, { cwd: () => sessionFolder(settings) }),
-			(value) => value.close(),
+			async () =>
+				new Bridge({
+					script,
+					args: [join(runtime.value.dir, "claude-code-anchors.jsonl")],
+					folder: () => claudeCodeFolder(settings.value, held.value),
+					onPlan: (plan) => report(plan, held.value, runtime.value),
+				}),
+			(opened) => opened.close(),
 		);
-		part.contribute(ModelProviderCode, [{ kind: ClaudeSubKind.name, load: async () => bridge.value.provider }]);
+		const provider = createProvider({
+			id: PROVIDER_TYPE,
+			name: "Claude Code",
+			baseUrl: MODEL_BASE_URL,
+			// pi-ai needs a key to count the provider as signed in. Claude Code uses its own login.
+			auth: { apiKey: { name: "Claude Code login", resolve: async () => ({ auth: { apiKey: LOGIN_KEY } }) } },
+			models: [],
+			api: {
+				stream: (model, context, options) => bridge.value.stream(model, context, options),
+				streamSimple: (model, context, options) => bridge.value.stream(model, context, options),
+			},
+		});
+		part.contribute(ModelProviderCode, [{ kind: ClaudeSubKind.name, load: async () => provider }]);
 	});
 });
+
+/**
+ * Claude Code's working folder: the session's folder when it is on this machine, else the home folder. Claude Code
+ * runs no tools there (Pi Roam's tools run through the bridge); the folder names its transcripts and its environment
+ * line in the prompt.
+ */
+function claudeCodeFolder(settings: SessionSettings | undefined | null, holding: Holding | undefined | null): string {
+	const location = settings?.known === true ? settings.location : null;
+	if (location !== null && onThisDevice(location.machine, holding) && existsSync(location.folder))
+		return location.folder;
+	return homedir();
+}
+
+/** Whether machine `machine` is This device, as the agent holds it. */
+function onThisDevice(machine: string, holding: Holding | undefined | null): boolean {
+	for (const things of holding?.things.values() ?? [])
+		if (things.some((t) => t.thing === machine && t.kind === ThisDevice.name)) return true;
+	return false;
+}
+
+/** Reports `plan` to the provider things the agent holds. A report is best effort: a failed one waits for the next. */
+function report(plan: PlanReport, holding: Holding | undefined | null, runtime: WorkerRuntime): void {
+	// The kind's slot holds only things of the kind.
+	const things = (holding?.things.get(ClaudeSubKind.name) ?? []) as unknown as readonly HeldThing<
+		typeof ClaudeSubKind
+	>[];
+	for (const { ref } of things) {
+		if (ref.reportPlan === undefined) continue;
+		void runtime.host
+			.root(async (ctx) => ref.reportPlan?.(plan, ctx), BACKGROUND_CONTEXT)
+			.catch((error: unknown) => console.warn("claude-sub: a plan report failed:", error));
+	}
+}

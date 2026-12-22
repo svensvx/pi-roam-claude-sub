@@ -1,63 +1,73 @@
-// A stand-in for `bridge/main.ts` in tests: answers each stream from the request itself.
+// A stand-in for `bridge/main.ts`: it answers each request from the request itself, without Claude Code.
+// - A request whose last message is "hold" waits for its abort, then reports the abort.
+// - A request whose last message is "crash" makes the process exit with an error line.
+// - Every other request answers with the request's folder, model and thinking as JSON text, in two pieces.
 
-type Msg = {
-	readonly type: string;
-	readonly id?: number;
-	readonly options?: { reasoning?: string; cwd?: string };
-	readonly context?: { messages?: { role?: string; sections?: Record<string, string> }[] };
-};
+import type { AnswerEvent, FromBridge, ToBridge } from "../../bridge/protocol.ts";
 
-function send(message: unknown): void {
-	if (process.connected) process.send?.(message as never);
+function send(message: FromBridge): void {
+	if (process.connected) process.send?.(message);
 }
 
-function output(stopReason: string, message?: { text?: string; errorMessage?: string }): Record<string, unknown> {
+function event(id: number, e: AnswerEvent): void {
+	send({ type: "event", id, event: e });
+}
+
+const usage = {
+	input: 10,
+	output: 20,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: 30,
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+function message(text: string, stopReason: "stop" | "aborted", errorMessage?: string) {
 	return {
-		role: "assistant",
-		content: message?.text ? [{ type: "text", text: message.text }] : [],
+		role: "assistant" as const,
+		content: text ? [{ type: "text" as const, text }] : [],
 		api: "claude-agent-sdk",
 		provider: "claude-sdk",
 		model: "claude-test",
-		usage: {
-			input: 1,
-			output: 2,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 3,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		},
+		usage,
 		stopReason,
-		...(message?.errorMessage ? { errorMessage: message.errorMessage } : {}),
+		...(errorMessage ? { errorMessage } : {}),
 		timestamp: Date.now(),
 	};
 }
 
 const held = new Set<number>();
 
-process.on("message", (msg: Msg) => {
-	if (msg.type === "abort" && msg.id !== undefined) {
-		if (!held.delete(msg.id)) return;
-		const error = output("aborted", { errorMessage: "Request was aborted" });
-		send({ type: "event", id: msg.id, event: { type: "start", partial: error } });
-		send({ type: "event", id: msg.id, event: { type: "error", reason: "aborted", error } });
-		send({ type: "end", id: msg.id });
+process.on("message", (m: ToBridge) => {
+	if (m.type === "abort") {
+		if (!held.delete(m.id)) return;
+		event(m.id, { type: "error", message: message("", "aborted", "Request was aborted") });
 		return;
 	}
-	if (msg.type !== "stream" || msg.id === undefined) return;
-	const id = msg.id;
-	if (msg.options?.reasoning === "hold") {
-		held.add(id);
+	const last = m.request.messages.at(-1);
+	const said = last?.role === "user" && typeof last.content === "string" ? last.content : "";
+	if (said === "hold") {
+		held.add(m.id);
+		event(m.id, { type: "start" });
 		return;
 	}
+	if (said === "crash") {
+		process.stderr.write("fake bridge: a crash for the test\n");
+		process.exit(3);
+	}
+	if (said === "plan") send({ type: "plan", plan: { signedIn: true, fiveHour: { used: 0.25 } } });
 	const text = JSON.stringify({
-		cwd: msg.options?.cwd,
-		reasoning: msg.options?.reasoning,
-		firstRole: msg.context?.messages?.[0]?.role,
+		folder: m.request.folder,
+		model: m.request.model,
+		thinking: m.request.thinking,
+		systemPrompt: m.request.systemPrompt,
+		roles: m.request.messages.map((x) => x.role),
 	});
-	const message = output("stop", { text });
-	send({ type: "event", id, event: { type: "start", partial: message } });
-	send({ type: "event", id, event: { type: "done", reason: "stop", message } });
-	send({ type: "end", id });
+	const half = Math.floor(text.length / 2);
+	event(m.id, { type: "start" });
+	event(m.id, { type: "block", index: 0, block: { type: "text", text: "" } });
+	event(m.id, { type: "delta", index: 0, delta: text.slice(0, half) });
+	event(m.id, { type: "delta", index: 0, delta: text.slice(half) });
+	event(m.id, { type: "end", index: 0, block: { type: "text", text } });
+	event(m.id, { type: "done", message: message(text, "stop") });
 });
-
-send({ type: "ready" });

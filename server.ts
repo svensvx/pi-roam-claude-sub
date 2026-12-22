@@ -1,83 +1,109 @@
-// The provider kind on the server: its models (from Pi Roam's Anthropic catalog), its request auth
-// (none: Claude Code keeps its own login), and its prompt cache settings. No sign-in flow, no live
-// catalog: the Claude Code login and the shipped model list are This device's.
+// The provider kind on the server: its models (Pi Roam's Anthropic catalog), the request auth (a placeholder: Claude
+// Code uses its own login), its prompt cache settings, and the plan usage that the session workers report. There is no
+// sign-in flow and no live catalog: the login and the model list belong to this machine and this Pi Roam version.
 
 import { constant, defineFacet, invalid } from "@earendil-works/pi-roam/v1";
 import {
 	DEFAULT_PROMPT_CACHE,
 	type ModelInfo,
+	type ModelProviderInfo,
 	type ModelsRefreshedAt,
 	PromptCache,
 } from "@earendil-works/pi-roam/v1/providers";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
 import { ModelDefinitions, ModelRows, modelRows, setPromptCache } from "@earendil-works/pi-roam/v1/server/providers";
-import { ClaudeSubKind, LOGIN_KEY, PROVIDER_TYPE } from "./contract.ts";
+import { claudeCatalog } from "./catalog.ts";
+import { ClaudeSubKind, LOGIN_KEY, type PlanState, PlanState as PlanStateSchema, PROVIDER_TYPE } from "./contract.ts";
+import { messages } from "./messages.ts";
 import { claudeSubPlugin } from "./plugin.ts";
-import { claudeCatalog } from "./src/catalog.ts";
 
-/** The provider's prompt cache settings. */
+/** The provider's prompt cache settings, which the interface requires. Claude Code keeps its own cache. */
 const PromptCacheValue = claudeSubPlugin.thingValue(ClaudeSubKind, "prompt-cache", {
 	version: 1,
 	schema: PromptCache,
 	empty: DEFAULT_PROMPT_CACHE,
 });
 
-/** The provider's models as rows, for its `models` list. */
-const ModelRowsLocal = claudeSubPlugin.local("model-rows", { version: 1, params: {}, members: { rows: ModelRows } });
+/** No plan report yet. */
+const NO_PLAN: PlanState = { at: 0 };
+
+/** The last plan report of a session worker, kept across restarts. */
+const PlanValue = claudeSubPlugin.thingValue(ClaudeSubKind, "plan", {
+	version: 1,
+	schema: PlanStateSchema,
+	empty: NO_PLAN,
+});
+
+/** The models as rows. An object of this plugin serves them: Chord reads an ordered member only through a reference. */
+const ModelRowsObject = claudeSubPlugin.local("model-rows", { version: 1, params: {}, members: { rows: ModelRows } });
+
+/** No live catalog: the models change only with Pi Roam's own catalog. */
+const NO_REFRESH: ModelsRefreshedAt = { kind: "none" };
+
+/** The auth of every request. */
+const AUTH = { auth: { apiKey: LOGIN_KEY }, source: "Claude Code login" };
 
 export default defineFacet((host, self) => {
-	host.serve(ModelRowsLocal, (_params, object) => {
-		const list = object.writable<ModelInfo[]>([]);
+	host.serve(ModelRowsObject, (_params, object) => {
+		const rows = object.writable<ModelInfo[]>([]);
 		object.open(
 			async () => {
-				list.set((await claudeCatalog()).rows);
-				return null;
+				rows.set((await claudeCatalog()).rows);
 			},
 			() => {},
 		);
+		// A member is a derive: the writable is the object's own.
 		return {
 			rows: modelRows(
 				object,
-				object.derive([list], ([rows]) => rows),
+				object.derive([rows], ([now]) => now),
 			),
 		};
 	});
 	thingServer(host, ClaudeSubKind, {
-		values: [PromptCacheValue],
+		values: [PromptCacheValue, PlanValue],
 		implement: ({ thing, self: object }) => {
 			const promptCache = PromptCacheValue.at(object, thing);
+			const plan = PlanValue.at(object, thing);
 			return {
-				info: constant({
-					providerType: PROVIDER_TYPE,
-					providerName: "Claude Code",
-					method: "oauth" as const,
-					status: "signedIn" as const,
-					catalog: { kind: "listed" as const },
-				}),
-				models: object.list("models", object.get(ModelRowsLocal, {}).rows).value,
-				authorize: async () => ({ auth: { apiKey: LOGIN_KEY }, source: "Claude Code login" }),
+				info: object.derive(
+					[plan.value],
+					([now]): ModelProviderInfo => ({
+						providerType: PROVIDER_TYPE,
+						providerName: "Claude Code",
+						method: "oauth",
+						status: now.signedIn === false ? "signInAgain" : "signedIn",
+						catalog: { kind: "listed" },
+					}),
+				),
+				// Read whole: a model list shows every model of its provider.
+				models: object.list("models", object.get(ModelRowsObject, {}).rows).value,
+				authorize: async () => AUTH,
 				signInAgain: async () => {
-					throw invalid(
-						"args",
-						"claude-sub: sign in with Claude Code on this machine: run `claude`, then `/login`.",
-					);
+					throw invalid("args", "claude-sub: Claude Code signs in on this machine (claude, then /login)", {
+						message: messages.message("signInRefused"),
+					});
 				},
-				modelsRefreshedAt: constant<ModelsRefreshedAt>({ kind: "none" }),
+				modelsRefreshedAt: constant(NO_REFRESH),
 				refreshModels: async () => {
-					throw invalid(
-						"args",
-						"claude-sub: the models come from Pi Roam's Anthropic catalog, so there is no live catalog to refresh.",
-					);
+					throw invalid("args", "claude-sub: the models come from Pi Roam's Anthropic catalog", {
+						message: messages.message("refreshRefused"),
+					});
 				},
 				promptCache: promptCache.value,
 				setPromptCache: (change, ctx) => setPromptCache(promptCache, change, ctx),
+				plan: plan.value,
+				reportPlan: async (report, ctx) => {
+					await plan.update(() => ({ ...report, at: Date.now() }), ctx);
+					return null;
+				},
 			};
 		},
 	});
 	self.contribute(ModelDefinitions, [
 		{
 			kind: ClaudeSubKind.name,
-			definition: async (_thing, model) => (await claudeCatalog()).definitions.get(model) ?? undefined,
+			definition: async (_thing, model) => (await claudeCatalog()).definitions.get(model),
 		},
 	]);
 });

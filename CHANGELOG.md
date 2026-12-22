@@ -2,7 +2,11 @@
 
 ### Added
 
-- First version: Pi Roam port of `pi-claude-sub`.
-- Model provider kind `svx.claude-sub.provider`, seeded in Pi as "Claude Code"; Claude models from Pi Roam's Anthropic catalog.
-- Worker bridge to a helper process that runs the Claude Agent SDK from the plugin folder (the facet cannot bundle the SDK).
-- Ported core: event translation, routing (live / resume / synth / fresh), reminder relay, usage-credit guard, anchors, synthesized history, prompt cache settings.
+- Model provider **Claude Code** (`svx.claude-sub.provider`), in Global: the Claude models of Pi Roam's Anthropic
+  catalog, on the Claude Code login of the Pi's machine.
+- A bridge process that runs the Claude Agent SDK for each session, with one Claude Code process per conversation:
+  Pi Roam's tools as an MCP server, live tool rounds, resumes from Claude Code's transcripts, synthesized history.
+- Later system prompt changes go to Claude Code as reminders, so the prompt cache stays.
+- A status line and Settings rows with the login and the 5-hour and 7-day plan usage.
+- A relay that removes the account email from the requests, and a guard that stops a turn that Anthropic charges to
+  usage credits.

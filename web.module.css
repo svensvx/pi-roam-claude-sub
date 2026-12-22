@@ -1,0 +1,17 @@
+/* The status line's dot: green, the warning colour from 80% of a limit, the negative colour at a limit or signed out. */
+.dot {
+	display: inline-block;
+	inline-size: 0.5rem;
+	block-size: 0.5rem;
+	margin-inline-end: var(--semantic-dimension-space-gap-x-small);
+	border-radius: 50%;
+	background: var(--semantic-color-icon-positive);
+}
+
+.dot[data-level="warning"] {
+	background: var(--semantic-color-icon-warning);
+}
+
+.dot[data-level="limit"] {
+	background: var(--semantic-color-icon-negative);
+}
