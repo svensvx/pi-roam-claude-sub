@@ -51,7 +51,8 @@ export type Route = "live" | "resume" | "synth" | "fresh";
 /** The error of a turn that Anthropic charged to usage credits. "billing" stops Pi Roam's retries. */
 export const USAGE_CREDITS_ERROR =
 	"Claude billing: Anthropic charged this request to usage credits (extra usage) instead of your plan limits. " +
-	"The turn stopped, so that no more requests are charged. To allow usage credits, set " +
+	"The turn stopped, so that no more requests are charged. Your plan does not include this model, or a limit is " +
+	"reached: choose another model, or wait for the reset. To allow usage credits, set " +
 	"PI_CLAUDE_SDK_ALLOW_USAGE_CREDITS=1 and restart Pi.";
 
 /** How a read of Claude Code's stream ended. */
