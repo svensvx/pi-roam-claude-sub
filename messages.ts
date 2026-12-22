@@ -41,7 +41,7 @@ export const messages = claudeSubPlugin.messages({
 		usageNote: (at: number) => `Usage as of ${formatTime(at, AS_OF)}, from the last answer.`,
 		signInNote: "To sign in, run claude in a terminal on this machine, then /login.",
 		signInRefused: "Claude Code signs in on this machine: run claude in a terminal, then /login.",
-		refreshRefused: "The models come from Pi's Anthropic catalog, which changes with Pi updates.",
+		refreshRefused: "This Pi fetches no model catalogs: the models are those that come with Pi.",
 	},
 	de: {
 		kindTitle: "Claude Code",
@@ -65,6 +65,6 @@ export const messages = claudeSubPlugin.messages({
 		usageNote: (at: number) => `Stand ${formatTime(at, AS_OF)}, aus der letzten Antwort.`,
 		signInNote: "Zum Anmelden im Terminal auf diesem Gerät claude ausführen, dann /login.",
 		signInRefused: "Claude Code meldet sich auf diesem Gerät an: im Terminal claude ausführen, dann /login.",
-		refreshRefused: "Die Modelle stammen aus Pis Anthropic-Katalog, der sich mit Pi-Updates ändert.",
+		refreshRefused: "Dieses Pi lädt keine Modellkataloge: Die Modelle sind die, die mit Pi kommen.",
 	},
 });

@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { PLUGIN_VERSION } from "../plugin.ts";
 
 describe("imports", () => {
 	it("keeps the Agent SDK and pi-ai's runtime out of the facets' imports", () => {
@@ -43,5 +44,12 @@ describe("imports", () => {
 			assert.doesNotMatch(text, /^import (?!type )[^;]*from "@earendil-works\//m, file);
 			assert.doesNotMatch(text, /^import (?!type )[^;]*from "\.\.\/(?!bridge)/m, file);
 		}
+	});
+
+	it("names one version everywhere", () => {
+		const read = (file: string) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+		assert.equal(JSON.parse(read("package.json")).version, PLUGIN_VERSION);
+		assert.equal(JSON.parse(read("plugin.json")).version, PLUGIN_VERSION);
+		assert.ok(read("CHANGELOG.md").includes(`## [${PLUGIN_VERSION}]`), "the changelog has the version");
 	});
 });

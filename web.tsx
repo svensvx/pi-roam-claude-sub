@@ -7,11 +7,13 @@ import { defineFacet, type IdOf, type SessionId, Translations, type WorkspaceId 
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import {
+	ErrorLine,
 	NeurologyIcon,
 	Popover,
 	RowList,
 	type ThingSettingsProps,
 	thingPage,
+	useAction,
 	useHeld,
 	useMessages,
 	usePopup,
@@ -19,7 +21,7 @@ import {
 	useThings,
 	ValueRow,
 } from "@earendil-works/pi-roam/v1/web";
-import { ModelsRow } from "@earendil-works/pi-roam/v1/web/providers";
+import { ModelsRefreshedRow, ModelsRow } from "@earendil-works/pi-roam/v1/web/providers";
 import { type ComposerButtonProps, composerPart } from "@earendil-works/pi-roam/v1/web/transcript";
 import { ClaudeSubKind, type PlanState, type PlanWindow } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -29,7 +31,7 @@ import styles from "./web.module.css";
 const PLAN_READ = ["plan"] as const;
 
 /** What the Settings part reads. */
-const SETTINGS_READ = ["plan", "models", "info"] as const;
+const SETTINGS_READ = ["plan", "models", "info", "modelsRefreshedAt"] as const;
 
 /** What the footer reads of the conversation: its model choice. */
 const CHOICE_READ = ["model"] as const;
@@ -109,18 +111,32 @@ function PlanStatus({ held }: ThingSettingsProps<typeof ClaudeSubKind, typeof PL
 	);
 }
 
-/** The Settings part: the models, the two usage windows, and notes on the usage and the sign-in. */
-function ClaudeSettings({ held }: ThingSettingsProps<typeof ClaudeSubKind, typeof SETTINGS_READ>) {
+/**
+ * The Settings part: the models, when pi.dev's catalog was checked last with Refresh models for Manage, the two usage
+ * windows, and notes on the usage and the sign-in.
+ */
+function ClaudeSettings({ held, readOnly }: ThingSettingsProps<typeof ClaudeSubKind, typeof SETTINGS_READ>) {
 	const t = useTranslate();
-	const { plan, models, info } = held.data;
+	const { plan, models, info, modelsRefreshedAt } = held.data;
+	const refresh = readOnly ? undefined : held.can.manage?.refreshModels;
+	const refreshing = useAction(held.can.manage);
 	const now = Date.now();
 	return (
 		<Stack align="stretch" gap="small">
 			<RowList data={{ "data-claude-sub-settings": "" }}>
 				<ModelsRow models={models.rows} providerName={info.providerName} />
+				<ModelsRefreshedRow
+					refresh={
+						refresh === undefined
+							? undefined
+							: { run: () => void refreshing.run((ctx) => refresh({}, ctx)), pending: refreshing.pending }
+					}
+					refreshedAt={modelsRefreshedAt}
+				/>
 				<ValueRow label={t("fiveHour")} value={<WindowText now={now} window={plan.fiveHour} />} />
 				<ValueRow label={t("sevenDay")} value={<WindowText now={now} window={plan.sevenDay} />} />
 			</RowList>
+			<ErrorLine text={refreshing.error} />
 			{plan.at > 0 ? <Text>{t("usageNote", plan.at)}</Text> : null}
 			<Text>{t("signInNote")}</Text>
 		</Stack>
