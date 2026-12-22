@@ -114,6 +114,15 @@ interface Pending {
 	readonly detach: () => void;
 }
 
+/**
+ * Starts the error of a request whose bridge went away. Pi sends a request again when its error tells of a lost
+ * connection, so the run goes on after an apply or a crash.
+ */
+const LOST = "claude-sub: connection lost";
+
+/** Why a closed bridge answers nothing. */
+const CLOSED = `${LOST}: the plugin was reloaded or turned off`;
+
 /** The most bytes kept of the bridge's error output, for an error message. */
 const STDERR_TAIL = 4000;
 
@@ -135,7 +144,7 @@ export class Bridge {
 		const answer = new Answer(model);
 		const signal = options?.signal;
 		if (this.#closed) {
-			answer.fail("error", "claude-sub: the Claude Code bridge is closed");
+			answer.fail("error", CLOSED);
 			return answer.stream;
 		}
 		if (signal?.aborted) {
@@ -158,7 +167,7 @@ export class Bridge {
 	/** Ends the bridge: its requests fail, its process stops. */
 	close(): void {
 		this.#closed = true;
-		for (const id of [...this.#pending.keys()]) this.#fail(id, "claude-sub: the Claude Code bridge is closed");
+		for (const id of [...this.#pending.keys()]) this.#fail(id, CLOSED);
 		const child = this.#child;
 		this.#child = undefined;
 		if (child !== undefined && child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
@@ -172,7 +181,7 @@ export class Bridge {
 			child.send(message);
 		} catch (error) {
 			const why = error instanceof Error ? error.message : String(error);
-			this.#fail(message.id, `claude-sub: the Claude Code bridge took no request (${why})`);
+			this.#fail(message.id, `${LOST}: the Claude Code bridge took no request (${why})`);
 		}
 	}
 
@@ -229,7 +238,7 @@ export class Bridge {
 		if (this.#child === child) this.#child = undefined;
 		if (this.#pending.size === 0) return;
 		const output = this.#stderr.trim().split("\n").slice(-8).join("\n");
-		const text = `claude-sub: the Claude Code bridge stopped (${why})${output ? `:\n${output}` : ""}`;
+		const text = `${LOST}: the Claude Code bridge stopped (${why})${output ? `:\n${output}` : ""}`;
 		for (const id of [...this.#pending.keys()]) this.#fail(id, text);
 	}
 

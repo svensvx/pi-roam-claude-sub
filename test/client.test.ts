@@ -146,19 +146,23 @@ describe("Bridge", () => {
 		const b = open();
 		const crashed = await collect(b.stream(claude(), context("crash")));
 		assert.equal(crashed.message.stopReason, "error");
-		assert.match(crashed.message.errorMessage ?? "", /bridge stopped \(exit 3\)[\s\S]*a crash for the test/);
+		assert.match(
+			crashed.message.errorMessage ?? "",
+			/connection lost: the Claude Code bridge stopped \(exit 3\)[\s\S]*a crash for the test/,
+		);
 		const next = await collect(b.stream(claude(), context("hi")));
 		assert.equal(next.message.stopReason, "stop");
 	});
 
-	it("fails the requests under way when it closes, and every request after", async () => {
+	// "connection lost" is one of the texts by which pi-ai knows that a request can be sent again.
+	it("fails the requests under way when it closes, and every request after, so that Pi sends them again", async () => {
 		const b = open();
 		const pending = collect(b.stream(claude(), context("hold")));
 		await new Promise((resolve) => setTimeout(resolve, 100));
 		b.close();
-		assert.match((await pending).message.errorMessage ?? "", /bridge is closed/);
+		assert.match((await pending).message.errorMessage ?? "", /connection lost: the plugin was reloaded/);
 		const after = await collect(b.stream(claude(), context("hi")));
-		assert.match(after.message.errorMessage ?? "", /bridge is closed/);
+		assert.match(after.message.errorMessage ?? "", /connection lost: the plugin was reloaded/);
 	});
 
 	it("gives the plan reports to its listener", async () => {
