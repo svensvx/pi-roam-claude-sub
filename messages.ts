@@ -1,4 +1,5 @@
-// The texts people read: the kind's title and tick, its status line and Settings rows, and the refusals of its methods.
+// The texts people read: the kind's title and tick, its status line, Settings rows and composer figure, and the refusals
+// of its methods.
 
 import { formatNumber, formatTime } from "@earendil-works/pi-roam/v1";
 import { claudeSubPlugin } from "./plugin.ts";
@@ -23,6 +24,9 @@ export const messages = claudeSubPlugin.messages({
 		tickReport: "Report plan usage",
 		statusReady: "Uses the Claude Code login on this machine",
 		statusSignedOut: "Claude Code is not signed in on this machine",
+		signedOutShort: "Claude Code signed out",
+		planTitle: "Claude plan",
+		footerName: (text: string) => `Claude plan usage: ${text}`,
 		statusWindow: (label: string, used: number) => `${label} ${percent(used)}`,
 		joined: (first: string, second: string) => `${first} · ${second}`,
 		fiveHourShort: "5h",
@@ -44,6 +48,9 @@ export const messages = claudeSubPlugin.messages({
 		tickReport: "Plan-Nutzung melden",
 		statusReady: "Nutzt die Claude-Code-Anmeldung auf diesem Gerät",
 		statusSignedOut: "Claude Code ist auf diesem Gerät nicht angemeldet",
+		signedOutShort: "Claude Code abgemeldet",
+		planTitle: "Claude-Plan",
+		footerName: (text: string) => `Claude-Plan-Nutzung: ${text}`,
 		statusWindow: (label: string, used: number) => `${label} ${percent(used)}`,
 		joined: (first: string, second: string) => `${first} · ${second}`,
 		fiveHourShort: "5 Std.",

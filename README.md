@@ -20,11 +20,13 @@ CLAUDE.md files, memory and compaction are off.
 2. The plugin adds the model provider **Claude Code** to Global. Every session of your Pi can use its models.
 3. In a session, choose a model, for example **Claude Code → Claude Opus 5.5**, and a thinking level.
 
-The Settings of **Claude Code** show:
+While a conversation runs on a Claude Code model, the row below the message field shows the plan usage of the last
+answer at its end, beside the context and the cost, for example `5h 12% · 7d 31%`. It turns the warning colour from 80%
+of a limit, and red at a limit or when Claude Code is not signed in. Click it to see when each limit resets. A narrow
+composer leaves it out.
 
-- A status line: the login, or the plan usage of the last answer, for example `5h 12% · 7d 31%`. The dot is green, the
-  warning colour from 80% of a limit, and red at a limit or when Claude Code is not signed in.
-- The models, and the 5-hour and 7-day limits with their reset times.
+The Settings of **Claude Code** show the same usage under the provider's name, the models, and the 5-hour and 7-day
+limits with their reset times.
 
 The models are those of Pi Roam's Anthropic catalog. A new Claude model comes with a Pi Roam update.
 

@@ -7,6 +7,7 @@
 - A bridge process that runs the Claude Agent SDK for each session, with one Claude Code process per conversation:
   Pi Roam's tools as an MCP server, live tool rounds, resumes from Claude Code's transcripts, synthesized history.
 - Later system prompt changes go to Claude Code as reminders, so the prompt cache stays.
-- A status line and Settings rows with the login and the 5-hour and 7-day plan usage.
+- The plan usage (5-hour and 7-day limits) in the composer's status row while a conversation runs on a Claude Code
+  model, with the reset times in a popover; the same in the provider's Settings.
 - A relay that removes the account email from the requests, and a guard that stops a turn that Anthropic charges to
   usage credits.

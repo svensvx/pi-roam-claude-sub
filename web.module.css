@@ -1,3 +1,8 @@
+/*
+ * The provider's looks (web.tsx): the status line's dot in its Settings, and the plan usage in a session composer's
+ * footer row with its popover. Elanor's tokens only.
+ */
+
 /* The status line's dot: green, the warning colour from 80% of a limit, the negative colour at a limit or signed out. */
 .dot {
 	display: inline-block;
@@ -14,4 +19,120 @@
 
 .dot[data-level="limit"] {
 	background: var(--semantic-color-icon-negative);
+}
+
+/*
+ * The footer part's place: the composer wraps each footer part in an element of its own at the row's start. The mark
+ * finds that wrapper, which then gives no box (so the row has no gap for it while it shows nothing), and the usage
+ * orders after the built-in figures, at the row's end. A composer of another layout shows the usage at the start.
+ */
+[data-composer-footer] > :has(> .mark) {
+	display: contents;
+}
+
+.mark {
+	display: none;
+}
+
+/*
+ * The usage in the look of the built-in figures beside it (the transcript's figures.module.css): tertiary text with
+ * tabular figures on the pickers' baseline, a quiet button whose fill reaches a small control's padding past its text.
+ */
+.usage {
+	--figure-reach: var(--semantic-dimension-space-control-padding-inline-small);
+
+	position: relative;
+	order: 1;
+	flex: none;
+	align-self: baseline;
+	padding-block: calc(
+		var(--semantic-dimension-space-control-padding-block-small) -
+		var(--semantic-dimension-border-width-default)
+	);
+	padding-inline: calc(var(--figure-reach) - var(--semantic-dimension-border-width-default));
+	margin-inline-end: calc(var(--semantic-dimension-space-control-padding-inline-small) - var(--figure-reach));
+	border: var(--semantic-dimension-border-width-default) solid transparent;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: var(--semantic-color-background-fill-ghost-neutral);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	letter-spacing: var(--semantic-typography-ui-tertiary-letter-spacing);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+	cursor: pointer;
+	transition: background-color var(--semantic-transition-feedback);
+}
+
+.usage[data-claude-sub-usage="warning"] {
+	color: var(--semantic-color-text-warning);
+}
+
+.usage[data-claude-sub-usage="limit"] {
+	color: var(--semantic-color-text-negative);
+}
+
+@media (hover: hover) {
+	.usage:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+.usage:active,
+.usage[data-popup-open] {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+.usage:focus-visible {
+	border-color: var(--semantic-color-focus-ring);
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: 0;
+}
+
+/* A narrow composer (a phone's, a narrow pane's) keeps its room for the model picker, as the built-in cache figure. */
+@container (inline-size <= 40rem) {
+	.usage {
+		display: none;
+	}
+}
+
+/* The popover: its title, a row per window, and the note. */
+.detail {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	font: var(--semantic-typography-ui-secondary);
+	letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
+	font-variant-numeric: tabular-nums;
+}
+
+.rows {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	margin: 0;
+}
+
+.rows > div {
+	display: flex;
+	justify-content: space-between;
+	gap: var(--semantic-dimension-space-gap-large);
+}
+
+.rows dt {
+	color: var(--semantic-color-text-secondary);
+}
+
+.rows dd {
+	margin: 0;
+	color: var(--semantic-color-text-primary);
+}
+
+.note {
+	max-inline-size: 18rem;
+	margin: 0;
+	color: var(--semantic-color-text-secondary);
+}
+
+.note:empty {
+	display: none;
 }
