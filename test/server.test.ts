@@ -14,7 +14,7 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { claudeDefinition } from "../catalog.ts";
-import { ClaudeSubKind } from "../contract.ts";
+import { ClaudeSubKind, ClaudeSubKindV1 } from "../contract.ts";
 import { claudeSubPlugin } from "../plugin.ts";
 import claudeServer from "../server.ts";
 
@@ -71,6 +71,19 @@ describe("svx.claude-sub.provider", () => {
 		);
 		assert.equal(plan.signedIn, true);
 		assert.deepEqual(plan.fiveHour, { used: 0.42, resetsAt: 1_900_000_000_000 });
+	});
+});
+
+describe("kind versions", () => {
+	it("keeps version 1 as the store recorded it, and grows the plan members in version 2", () => {
+		// Pi Roam's things store records a kind by version: a changed contract at the same version is refused.
+		assert.equal(ClaudeSubKindV1.contract.version, 1);
+		assert.equal(ClaudeSubKind.contract.version, 2);
+		assert.equal(ClaudeSubKind.name, ClaudeSubKindV1.name);
+		assert.deepEqual(
+			ClaudeSubKind.info.versions.map((v) => v.contract.version),
+			[1, 2],
+		);
 	});
 });
 

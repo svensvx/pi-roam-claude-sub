@@ -3,7 +3,7 @@
 // worker facet makes the requests; the provider thing shows the login and the plan usage that the workers report.
 // Data only: every facet imports this file.
 
-import { bool, method, num, obj, oneOf, opt, type Static, viewer } from "@earendil-works/pi-roam/v1";
+import { bool, nul, num, obj, oneOf, opt, type Static, viewer } from "@earendil-works/pi-roam/v1";
 import { ModelProvider, type ProviderTypeId } from "@earendil-works/pi-roam/v1/providers";
 import { messages } from "./messages.ts";
 import { claudeSubPlugin } from "./plugin.ts";
@@ -55,19 +55,28 @@ export const PlanState = obj({
 export type PlanState = Static<typeof PlanState>;
 
 /**
- * Claude models on the Claude Code login of this machine (a Claude Pro or Max subscription). Pi Roam keeps its own
- * agent loop, tools, prompt and compaction; Claude Code is only the model transport. `plan` is plain: everyone let in
- * sees it. `reportPlan` is for the agents: their worker reports what Claude Code answered.
+ * The provider kind, version 1: the interface's members and ticks only. Pi Roam's things store recorded it at that
+ * version, and a kind's contract is its version: later versions grow from it with `evolve`.
  */
-export const ClaudeSubKind = claudeSubPlugin.thing("provider", {
+export const ClaudeSubKindV1 = claudeSubPlugin.thing("provider", {
 	implements: ModelProvider,
 	version: 1,
 	// One in Pi: the Claude Code login is the login of this machine. Turn the plugin off to remove it.
 	seed: { name: "Claude Code", input: {} },
 	input: obj({}),
-	state: { plan: PlanState },
-	methods: { reportPlan: method(PlanReport) },
-	ticks: {
-		report: { label: messages.message("tickReport"), for: "agents", gives: ["reportPlan"], atLeast: viewer },
-	},
+	ticks: {},
 });
+
+/**
+ * Claude models on the Claude Code login of this machine (a Claude Pro or Max subscription). Pi Roam keeps its own
+ * agent loop, tools, prompt and compaction; Claude Code is only the model transport. `plan` is plain: everyone let in
+ * sees it. `reportPlan` is for the agents: their worker reports what Claude Code answered.
+ */
+export const ClaudeSubKind = ClaudeSubKindV1.evolve(
+	(e) =>
+		e
+			.addState("plan", PlanState)
+			.addMethod("reportPlan", PlanReport, nul())
+			.addTick("report", { label: messages.message("tickReport"), gives: ["reportPlan"] }),
+	{ for: { report: "agents" }, atLeast: { report: viewer } },
+);

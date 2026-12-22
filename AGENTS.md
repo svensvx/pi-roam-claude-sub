@@ -22,7 +22,10 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
 - `bridge/*` imports Pi Roam and `../contract.ts` for types only (`import type`): the production install has no Pi Roam package. pi-ai logic (costs, thinking levels, transcript helpers) belongs in the worker, which has pi-ai.
 - Only erasable TypeScript in `bridge/` (Node strips the types; `erasableSyntaxOnly` is on).
 - The provider id stays `claude-sdk` and the API `claude-agent-sdk`: stored messages name them.
-- The kind is at version 1 and unreleased. After the first release, every change of its members, its ticks or a thing value needs a new version (`pi:data`).
+- A kind's contract is its version: the things store records it, and a changed contract at the same version is refused
+  (`contract_mismatch`). The kind is at version 2 (`ClaudeSubKindV1` kept for the store's v1; v2 adds `plan`,
+  `reportPlan` and the `report` tick). Every change of members or ticks is the next `ClaudeSubKind.evolve(...)`; every
+  change of a thing value is the next version with a migration (`pi:data`).
 - `@anthropic-ai/claude-agent-sdk` is pinned: the Claude Code it brings builds the requests, and Anthropic classifies them (plan limits or usage credits) from them. After an update, run the live test.
 - The relay's filter matches Claude Code 2.1.304's reminder text. If the live test shows `removed=0`, the text changed: update `SESSION_CONTEXT` in `bridge/relay.ts`.
 
