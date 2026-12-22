@@ -109,6 +109,7 @@ For more detail, set `PI_CLAUDE_SDK_DEBUG` and read the log, or read Pi's server
 - Each conversation in use has a Claude Code process. A session keeps at most 3 idle ones, and closes them after 20
   minutes with no request.
 - Claude Code keeps its transcripts in `~/.claude/projects/`, by working folder.
+- Tested on macOS only. Linux and Windows are not tested yet: please open an issue when something fails there.
 
 ## Develop
 
