@@ -41,4 +41,6 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
 - Release: Sven picks where the public repository goes and the npm name (`pi-roam-claude-sub` was free, or a scoped name). Then add `repository`, `homepage` and `bugs` to `package.json`, run `check:package`, and Sven publishes.
 - Before the release: the usage-credits switch and the debug log as Admin switches in the provider's Settings instead of environment variables (kind version 3); the Anthropic logo instead of the generic icon; page tests for the composer figure and the Settings.
 - Later: new models from pi.dev's live catalog without a Pi Roam update (its address is not a documented API).
-- Sven's Pi runs Pi Roam 1.10, whose catalog has no Opus 5.6 and Sonnet 5.6. Pi Roam 1.11's has them: an update of Pi Roam gives them, with no change here.
+- Sven's Pi runs Pi Roam 1.10 (the macOS app), whose catalog has no Opus 5.6 and Sonnet 5.6. Pi Roam 1.11's has them: an
+  update of Pi Roam gives them, with no change here. On 2026-12-22, 1.11 was on npm only; the app's stable channel
+  (Pi Roam → Check for Updates…) still had 1.10.0.
