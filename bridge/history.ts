@@ -2,11 +2,14 @@
 // before this plugin), written as a Claude Code transcript file, so a new Claude Code process can resume it.
 
 import { randomUUID } from "node:crypto";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { TurnMessage } from "./protocol.ts";
 import { assistantBlocks, userTurnBlocks } from "./transcript.ts";
+
+/** The longest folder name Claude Code makes from a path. It cuts a longer one there and adds a hash of the path. */
+const MAX_NAME = 200;
 
 /** The folder of Claude Code's transcripts for working folder `folder`: its real path with every other character `-`. */
 export function projectDir(folder: string): string {
@@ -16,8 +19,26 @@ export function projectDir(folder: string): string {
 	} catch {
 		// A folder that does not exist keeps its name.
 	}
+	// macOS can give letters with accents in two parts. Claude Code joins them.
+	if (process.platform === "darwin") real = real.normalize("NFC");
 	const root = join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), "projects");
-	return join(root, real.replace(/[^a-zA-Z0-9]/g, "-"));
+	const name = real.replace(/[^a-zA-Z0-9]/g, "-");
+	if (name.length <= MAX_NAME) return join(root, name);
+	let hash = 0;
+	for (let i = 0; i < real.length; i++) hash = (Math.imul(hash, 31) + real.charCodeAt(i)) | 0;
+	return join(root, `${name.slice(0, MAX_NAME)}-${Math.abs(hash).toString(36)}`);
+}
+
+/**
+ * Whether transcript `sessionId` of folder `folder` is there and has entry `uuid`. Claude Code deletes old transcripts:
+ * after 30 days, when its settings say nothing else.
+ */
+export function hasEntry(folder: string, sessionId: string, uuid: string): boolean {
+	try {
+		return readFileSync(join(projectDir(folder), `${sessionId}.jsonl`)).includes(`"uuid":"${uuid}"`);
+	} catch {
+		return false;
+	}
 }
 
 /**

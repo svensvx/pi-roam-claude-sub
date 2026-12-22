@@ -2,12 +2,13 @@
 // the routes (live, resume, synth, fresh), busy processes, the process pool, and the failures a person can fix.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-roam/v1/worker";
 import { AnchorRegistry } from "../bridge/anchors.ts";
+import { projectDir } from "../bridge/history.ts";
 import type { AnswerEvent, ClaudeRequest, TurnMessage } from "../bridge/protocol.ts";
 import { ClaudeCodeProvider, type ProviderOptions, USAGE_CREDITS_ERROR } from "../bridge/provider.ts";
 import {
@@ -20,7 +21,7 @@ import {
 import type { UserBlock } from "../bridge/transcript.ts";
 import { AsyncQueue } from "../bridge/util.ts";
 
-// Every folder of the tests, synthesized transcripts included, is in one temp folder, removed at the end.
+// Every folder of the tests, Claude Code's transcripts included, is in one temp folder, removed at the end.
 const TEMP = mkdtempSync(join(tmpdir(), "claude-sub-provider-"));
 process.env.CLAUDE_CONFIG_DIR = join(TEMP, "claude");
 after(() => rmSync(TEMP, { recursive: true, force: true }));
@@ -112,7 +113,10 @@ class FakeSession implements ClaudeSession {
 	constructor(spec: SessionSpec, chain: string, count: number, script: object[][]) {
 		this.spec = spec;
 		this.#script = script;
-		this.sessionId = spec.resume?.sessionId ?? `fake-${Math.random().toString(36).slice(2)}`;
+		this.sessionId =
+			spec.resume !== undefined && !spec.resume.fork
+				? spec.resume.sessionId
+				: `fake-${Math.random().toString(36).slice(2)}`;
 		this.model = spec.model;
 		this.chain = chain;
 		this.count = count;
@@ -124,7 +128,13 @@ class FakeSession implements ClaudeSession {
 	#reply(): void {
 		for (const e of this.#script.shift() ?? []) {
 			const m = e as { type: string; uuid?: string; message?: { id?: string } };
-			if (m.type === "assistant" && m.message?.id && m.uuid) this.#entries.set(m.message.id, m.uuid);
+			if (m.type === "assistant" && m.message?.id && m.uuid) {
+				this.#entries.set(m.message.id, m.uuid);
+				// The entry in Claude Code's transcript, where a later request resumes.
+				const folder = projectDir(this.spec.folder);
+				mkdirSync(folder, { recursive: true });
+				appendFileSync(join(folder, `${this.sessionId}.jsonl`), `${JSON.stringify({ uuid: m.uuid })}\n`);
+			}
 			this.events.push(e as SessionEvent);
 		}
 	}
@@ -166,15 +176,10 @@ function harness(
 	const folder = options.folder ?? mkdtempSync(join(TEMP, "folder-"));
 	const anchors = options.anchors ?? new AnchorRegistry(join(mkdtempSync(join(TEMP, "anchors-")), "a.jsonl"));
 	const created: FakeSession[] = [];
-	const forks: { sessionId: string; folder: string; at: string }[] = [];
 	const signedIn: boolean[] = [];
 	const provider = new ClaudeCodeProvider({
 		anchors,
 		clientApp: "test/0",
-		forkSession: async (sessionId, forkFolder, at) => {
-			forks.push({ sessionId, folder: forkFolder, at });
-			return { sessionId: `fork-${sessionId}` };
-		},
 		onSignedIn: (value) => signedIn.push(value),
 		...options,
 		createSession: (spec, chain, count) => {
@@ -201,7 +206,7 @@ function harness(
 		assert.ok(end?.type === "done" || end?.type === "error", "the answer ends with done or error");
 		return { msg: end.message, route: provider.lastRoute, events };
 	};
-	return { provider, created, call, folder, anchors, forks, signedIn };
+	return { provider, created, call, folder, anchors, signedIn };
 }
 
 const user = (text: string): UserMessage => ({ role: "user", content: text, timestamp: 1 });
@@ -435,26 +440,20 @@ describe("routes", () => {
 		const h2 = harness([reply("msg_B")], { anchors: h.anchors, folder: h.folder });
 		const a2 = await h2.call([user("one"), a1.msg, user("two")]);
 		assert.equal(a2.route, "resume");
-		assert.deepEqual(h2.forks, [{ sessionId: sid, folder: h.folder, at: "uuid-streamed" }]);
-		assert.deepEqual(h2.created[0]!.spec.resume, { sessionId: `fork-${sid}` });
+		assert.deepEqual(h2.created[0]!.spec.resume, { sessionId: sid, at: "uuid-streamed", fork: true });
 		assert.equal(text(a2.msg), "msg_B");
 	});
 
-	it("resumes the source transcript when its fork fails", async () => {
+	it("writes the history anew when Claude Code deleted its transcript", async () => {
 		const h = harness([[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), entry("msg_A", "uuid-A"), result]]);
 		const a1 = await h.call([user("one")]);
 		await h.provider.shutdown();
-		const sid = h.created[0]!.sessionId;
-		const h2 = harness([reply("msg_B")], {
-			anchors: h.anchors,
-			folder: h.folder,
-			forkSession: async () => {
-				throw new Error("fork unavailable");
-			},
-		});
+		rmSync(projectDir(h.folder), { recursive: true });
+		const h2 = harness([reply("msg_B")], { anchors: h.anchors, folder: h.folder });
 		const a2 = await h2.call([user("one"), a1.msg, user("two")]);
-		assert.equal(a2.route, "resume");
-		assert.deepEqual(h2.created[0]!.spec.resume, { sessionId: sid, at: "uuid-A" });
+		assert.equal(a2.route, "synth");
+		assert.equal(h2.created[0]!.spec.resume?.fork, false);
+		assert.deepEqual(h2.created[0]!.sent[0], [{ type: "text", text: "two" }]);
 	});
 
 	it("does not resume an anchor of another folder", async () => {
@@ -464,7 +463,6 @@ describe("routes", () => {
 		const h2 = harness([reply("msg_B")], { anchors: h.anchors });
 		const a2 = await h2.call([user("one"), a1.msg, user("two")]);
 		assert.equal(a2.route, "synth");
-		assert.deepEqual(h2.forks, []);
 	});
 
 	it("synthesizes a transcript for history from another provider", async () => {
@@ -494,7 +492,6 @@ describe("routes", () => {
 			user("three"),
 		]);
 		assert.equal(a2.route, "synth", "the anchor before the other provider's turns is not resumed");
-		assert.deepEqual(h2.forks, []);
 		assert.deepEqual(h2.created[0]!.sent[0], [{ type: "text", text: "three" }], "no tool result without its call");
 	});
 

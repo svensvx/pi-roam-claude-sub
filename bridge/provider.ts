@@ -3,16 +3,12 @@
 // Routes, in order of preference:
 // - live: a running process that consumed a prefix of the conversation. New messages go in through streaming input;
 //   tool results release the MCP calls that wait for them.
-// - resume: a Claude Code transcript on disk at the last assistant message (an anchor). Its transcript is forked there,
-//   so Claude Code sends the same bytes again and the prompt cache stays warm.
-// - synth: history that never ran through Claude Code, written as a transcript file.
+// - resume: a Claude Code transcript on disk that has the last assistant message (an anchor). Claude Code forks it
+//   there and sends the same bytes again, so the prompt cache stays warm.
+// - synth: history that never ran through Claude Code, or whose transcript is gone, written as a transcript file.
 // - fresh: a new conversation.
 
-import {
-	forkSession as forkSdkSession,
-	type SDKAssistantMessageError,
-	type SDKPartialAssistantMessage,
-} from "@anthropic-ai/claude-agent-sdk";
+import type { SDKAssistantMessageError, SDKPartialAssistantMessage } from "@anthropic-ai/claude-agent-sdk";
 import type {
 	AssistantMessage,
 	JsonObject,
@@ -21,8 +17,8 @@ import type {
 	ToolResultMessage,
 	Usage,
 } from "@earendil-works/pi-roam/v1/worker";
-import type { AnchorRegistry } from "./anchors.ts";
-import { synthesizeSession } from "./history.ts";
+import type { Anchor, AnchorRegistry } from "./anchors.ts";
+import { hasEntry, synthesizeSession } from "./history.ts";
 import type { AnswerEvent, Block, ClaudeRequest } from "./protocol.ts";
 import { type ClaudeSession, errorText, LiveSession, type SessionEvent, type SessionSpec } from "./session.ts";
 import { fingerprint, piToolName, readTranscript, type Transcript, userTurnBlocks } from "./transcript.ts";
@@ -47,8 +43,6 @@ export interface ProviderOptions {
 	readonly onSignedIn?: (signedIn: boolean) => void;
 	/** Makes a Claude Code process. The tests give a scripted one. */
 	readonly createSession?: (spec: SessionSpec, chain: string, count: number) => ClaudeSession;
-	/** Forks a Claude Code transcript at an entry. The tests give a fake one. */
-	readonly forkSession?: (sessionId: string, folder: string, at: string) => Promise<{ sessionId: string }>;
 }
 
 /** How a request found its Claude Code process (for the tests and the debug log). */
@@ -76,7 +70,7 @@ export class ClaudeCodeProvider {
 	readonly #all = new Set<ClaudeSession>();
 	/** The processes a request reads now. */
 	readonly #active = new Set<ClaudeSession>();
-	/** The exits of closed processes, by Claude Code session id: a fork waits for them. */
+	/** The exits of closed processes, by Claude Code session id: a resume waits for them. */
 	readonly #closing = new Map<string, Promise<void>>();
 	#timer: NodeJS.Timeout | undefined;
 	/** The route of the last request. */
@@ -187,7 +181,6 @@ export class ClaudeCodeProvider {
 		for (const s of [...this.#all]) if (now - s.lastUsed > this.#idleMs) this.#drop(s);
 	}
 
-	/** Closes every process. */
 	/**
 	 * Closes every process. Settles once they all exited (Claude Code writes its last transcript entries as it ends),
 	 * or after `waitMs`.
@@ -228,32 +221,17 @@ export class ClaudeCodeProvider {
 		let route: Route = "fresh";
 		// Only the last assistant message can start a resume: the messages after it go in as one user turn.
 		const lastAnswer = t.messages.findLastIndex((m) => m.role === "assistant");
-		const anchor =
-			lastAnswer >= 0 && spec.tools.length > 0 ? this.#options.anchors.get(t.chain[lastAnswer + 1]!) : undefined;
-		// A request that reads the anchor's process now keeps it: a resume would end it.
-		const usable =
-			anchor !== undefined &&
-			anchor.folder === spec.folder &&
-			!this.#sessions.some((s) => s.busy && s.sessionId === anchor.sessionId);
-		if (usable) {
-			// A process on that session is out of date now. It must end before its transcript is forked: Claude Code
-			// may still write its last entries.
-			for (const s of this.#sessions) if (s.sessionId === anchor.sessionId) this.#drop(s);
-			await this.#waitExited(anchor.sessionId);
-			resume = { sessionId: anchor.sessionId, at: anchor.entryUuid };
-			try {
-				const fork = this.#options.forkSession ?? forkTranscript;
-				const forked = await fork(anchor.sessionId, spec.folder, anchor.entryUuid);
-				if (forked.sessionId && forked.sessionId !== anchor.sessionId) resume = { sessionId: forked.sessionId };
-			} catch (error) {
-				this.#log(`fork of ${anchor.sessionId} failed (${errorText(error)}): resume the source session`);
+		if (lastAnswer >= 0) {
+			prefix = lastAnswer + 1;
+			const anchor = spec.tools.length > 0 ? this.#options.anchors.get(t.chain[prefix]!) : undefined;
+			if (anchor !== undefined && (await this.#canResume(anchor, spec.folder))) {
+				resume = { sessionId: anchor.sessionId, at: anchor.entryUuid, fork: true };
+				route = "resume";
+			} else {
+				const { sessionId, at } = synthesizeSession(spec.folder, spec.model, t.messages.slice(0, prefix));
+				resume = { sessionId, at, fork: false };
+				route = "synth";
 			}
-			prefix = lastAnswer + 1;
-			route = "resume";
-		} else if (lastAnswer >= 0) {
-			resume = synthesizeSession(spec.folder, spec.model, t.messages.slice(0, lastAnswer + 1));
-			prefix = lastAnswer + 1;
-			route = "synth";
 		}
 		const create = this.#options.createSession ?? ((s, chain, count) => new LiveSession(s, chain, count));
 		const session = create(resume === undefined ? spec : { ...spec, resume }, t.chain[prefix]!, prefix);
@@ -264,6 +242,19 @@ export class ClaudeCodeProvider {
 		void session.exited.then(() => this.#all.delete(session));
 		this.#evict();
 		return { session, prefix, route };
+	}
+
+	/** Whether a new process in `folder` can go on from `anchor`. Ends the process that is out of date on its session. */
+	async #canResume(anchor: Anchor, folder: string): Promise<boolean> {
+		if (anchor.folder !== folder) return false;
+		// Another request reads that process now.
+		if (this.#sessions.some((s) => s.busy && s.sessionId === anchor.sessionId)) return false;
+		// Claude Code may still write its last entries, so the process ends before its transcript is read.
+		for (const s of this.#sessions) if (s.sessionId === anchor.sessionId) this.#drop(s);
+		await this.#waitExited(anchor.sessionId);
+		if (hasEntry(folder, anchor.sessionId, anchor.entryUuid)) return true;
+		this.#log(`transcript ${anchor.sessionId} is gone, or it has no entry ${anchor.entryUuid}`);
+		return false;
 	}
 
 	/** A running process that can continue conversation `t`: it consumed a prefix of it, with the same settings. */
@@ -668,9 +659,4 @@ async function within(promise: Promise<unknown>, ms: number): Promise<void> {
 	});
 	await Promise.race([promise, late]);
 	clearTimeout(timer);
-}
-
-/** Forks Claude Code transcript `sessionId` of folder `folder` after entry `at`. */
-function forkTranscript(sessionId: string, folder: string, at: string): Promise<{ sessionId: string }> {
-	return forkSdkSession(sessionId, { dir: folder, upToMessageId: at, title: "Pi Roam" });
 }

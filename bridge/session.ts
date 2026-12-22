@@ -4,6 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import {
+	type Options,
 	type Query,
 	query,
 	type SDKMessage,
@@ -33,8 +34,11 @@ export interface SessionSpec {
 	readonly contextWindow: number;
 	/** No prompt cache (Pi Roam asked for none). */
 	readonly noCache: boolean;
-	/** The Claude Code session to resume, cut after entry `at` when given; none: a new session. */
-	readonly resume?: { readonly sessionId: string; readonly at?: string };
+	/**
+	 * The Claude Code session to go on from, after its transcript entry `at`; none: a new session. `fork` makes a new
+	 * session of it and leaves the old transcript as it is.
+	 */
+	readonly resume?: { readonly sessionId: string; readonly at: string; readonly fork: boolean };
 	/** The Claude Code executable; none: the one the Agent SDK brings. */
 	readonly executable?: string;
 	/** The reminder relay's URL for `ANTHROPIC_BASE_URL`; none: Claude Code talks to Anthropic directly. */
@@ -158,6 +162,8 @@ export class LiveSession implements ClaudeSession {
 	/** The last transcript entry streamed for each top-level API message. */
 	readonly #entries = new Map<string, string>();
 	readonly #entryWaiters = new Map<string, Set<(uuid: string | undefined) => void>>();
+	/** Claude Code works on a turn, or waits within one for tool results. */
+	#inTurn = false;
 	#stderr = "";
 	#markExited!: () => void;
 
@@ -166,7 +172,7 @@ export class LiveSession implements ClaudeSession {
 		this.model = spec.model;
 		this.chain = chain;
 		this.count = count;
-		this.sessionId = spec.resume?.sessionId ?? randomUUID();
+		this.sessionId = spec.resume !== undefined && !spec.resume.fork ? spec.resume.sessionId : randomUUID();
 		this.exited = new Promise((resolve) => {
 			this.#markExited = resolve;
 		});
@@ -193,9 +199,7 @@ export class LiveSession implements ClaudeSession {
 				persistSession: withTools,
 				title: "Pi Roam",
 				...sdkThinking(spec.thinking),
-				...(spec.resume
-					? { resume: spec.resume.sessionId, ...(spec.resume.at ? { resumeSessionAt: spec.resume.at } : {}) }
-					: { sessionId: this.sessionId }),
+				...this.#start(spec.resume),
 				...(spec.executable ? { pathToClaudeCodeExecutable: spec.executable } : {}),
 				env: childEnv(process.env, spec),
 				stderr: (data) => {
@@ -208,6 +212,21 @@ export class LiveSession implements ClaudeSession {
 
 	get stderr(): string {
 		return this.#stderr;
+	}
+
+	/**
+	 * The options that start or resume the session. A resume always names its last entry, also when that entry ends the
+	 * transcript: without it, Claude Code takes open tool calls for interrupted ones, answers them itself and drops the
+	 * results that come with the next message.
+	 */
+	#start(resume: SessionSpec["resume"]): Options {
+		if (resume === undefined) return { sessionId: this.sessionId };
+		const { sessionId, at, fork } = resume;
+		return {
+			resume: sessionId,
+			resumeSessionAt: at,
+			...(fork ? { forkSession: true, sessionId: this.sessionId } : {}),
+		};
 	}
 
 	#mcpServer(tools: readonly Tool[]): McpServer {
@@ -238,6 +257,7 @@ export class LiveSession implements ClaudeSession {
 	async #pump(): Promise<void> {
 		try {
 			for await (const m of this.#query) {
+				if (m.type === "result") this.#inTurn = false;
 				if (m.type === "assistant" && m.parent_tool_use_id === null && m.message.id) {
 					this.#entries.set(m.message.id, m.uuid);
 					this.#settleEntry(m.message.id, m.uuid);
@@ -290,6 +310,7 @@ export class LiveSession implements ClaudeSession {
 
 	send(content: UserBlock[], priority?: "next"): void {
 		this.lastUsed = Date.now();
+		this.#inTurn = true;
 		this.#input.push({
 			type: "user",
 			message: { role: "user", content },
@@ -336,6 +357,9 @@ export class LiveSession implements ClaudeSession {
 	close(): void {
 		if (this.dead) return;
 		this.dead = true;
+		// The end of the input alone does not end a turn: Claude Code would report the open tool calls as failed to
+		// Claude, in one more request on the plan.
+		if (this.#inTurn) void this.interrupt();
 		this.#input.close();
 		try {
 			this.#query.close();
