@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "svx.claude-sub",
+	"version": "0.1.0",
+	"title": "Claude Code (subscription)",
+	"description": "Claude models through the Claude Agent SDK on your Claude Code login, with Pi Roam's own agent loop, tools and prompt."
+}
