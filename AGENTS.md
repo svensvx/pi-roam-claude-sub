@@ -41,7 +41,7 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
   is `null`): `test/catalog.test.ts` tests the live path against a local stand-in.
 - Pi Roam's `testPlugin` can't build these facets: the build refuses the copies of Pi Roam's own contracts from the repository's `node_modules`. An apply in a Pi builds them.
 - Pi Roam installs npm plugins with `npm install --omit=dev --legacy-peer-deps --ignore-scripts`: no peer packages and no install scripts. The Agent SDK bundles its own packages and gets its executable from an optional platform package, so it works so. `check:package` proves it.
-- An apply restarts the bridge: the Claude Code processes end, and the next request of each conversation resumes from its anchor. Anchors live in the worker's private folder (`claude-code-anchors.jsonl`).
+- An apply restarts the bridge only when a facet file changed, because Pi Roam does not see an edit in `bridge/`. After such an edit, stop the old processes while no session runs: `pkill -TERM -f pi-claude-sub-roam/bridge/main`. In both cases the Claude Code processes end, and the next request of each conversation starts a new bridge and resumes from its anchor. Anchors live in the worker's private folder (`claude-code-anchors.jsonl`).
 - Live runs leave Claude Code transcripts in `~/.claude/projects/<folder slug>/`. The live test removes its own.
 - An account with extra usage off is safe for tests: a request that Anthropic would charge to usage credits fails with a 400 and costs nothing.
 - Pi Roam lists the models by name and starts with the first one while no default is set. A new Pi thus starts with Fable, which a Pro plan does not include. A plugin can't change this order (`ModelRows` in Pi Roam's providers plugin).
