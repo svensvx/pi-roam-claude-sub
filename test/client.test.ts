@@ -70,6 +70,7 @@ describe("claudeRequest", () => {
 			"the tools in effect now",
 		);
 		assert.equal(request.maxTokens, 500);
+		assert.equal(request.contextWindow, 1_000_000);
 		assert.equal(request.noCache, true);
 		assert.equal(request.folder, "/f");
 		assert.equal(claudeRequest(claude(), context("go"), undefined, "/f").maxTokens, 64_000);

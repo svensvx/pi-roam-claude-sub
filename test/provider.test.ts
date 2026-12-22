@@ -10,7 +10,13 @@ import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil
 import { AnchorRegistry } from "../bridge/anchors.ts";
 import type { AnswerEvent, ClaudeRequest, TurnMessage } from "../bridge/protocol.ts";
 import { ClaudeCodeProvider, type ProviderOptions, USAGE_CREDITS_ERROR } from "../bridge/provider.ts";
-import { type ClaudeSession, childEnv, type SessionEvent, type SessionSpec } from "../bridge/session.ts";
+import {
+	type ClaudeSession,
+	childEnv,
+	REFUSAL_MARGIN,
+	type SessionEvent,
+	type SessionSpec,
+} from "../bridge/session.ts";
 import type { UserBlock } from "../bridge/transcript.ts";
 import { AsyncQueue } from "../bridge/util.ts";
 
@@ -20,6 +26,8 @@ process.env.CLAUDE_CONFIG_DIR = join(TEMP, "claude");
 after(() => rmSync(TEMP, { recursive: true, force: true }));
 
 const SYSTEM = "system prompt";
+/** The windows of models that don't have 1M tokens. */
+const WINDOWS: Readonly<Record<string, number>> = { "claude-haiku-4-5": 200_000 };
 const TOOLS = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: {} } }];
 
 // ---- Claude Code's stream ------------------------------------------------------------------------------------------
@@ -180,6 +188,7 @@ function harness(
 		const request: ClaudeRequest = {
 			model,
 			maxTokens: 128_000,
+			contextWindow: WINDOWS[model] ?? 1_000_000,
 			systemPrompt: SYSTEM,
 			tools: TOOLS,
 			messages,
@@ -540,6 +549,18 @@ describe("busy processes", () => {
 		assert.equal(h.created.length, 2, "the second request did not share the process that switched");
 	});
 
+	it("starts a new process for a model with another context window: a process keeps the window it started with", async () => {
+		const h = harness([reply("m1"), reply("m2"), reply("m3")]);
+		const a1 = await h.call([user("one")]);
+		const same = await h.call([user("one"), a1.msg, user("two")], undefined, "claude-opus-5-5");
+		assert.equal(same.route, "live", "the same window: the process switches its model");
+		const history = [user("one"), a1.msg, user("two"), same.msg, user("three")];
+		const other = await h.call(history, undefined, "claude-haiku-4-5");
+		assert.notEqual(other.route, "live");
+		assert.equal(h.created.length, 2);
+		assert.equal(h.created[1]!.spec.contextWindow, 200_000);
+	});
+
 	it("a failed model switch closes the process instead of leaving it busy", async () => {
 		const h = harness([reply("m1"), reply("m2")]);
 		const a1 = await h.call([user("one")]);
@@ -641,7 +662,7 @@ describe("process lifetime", () => {
 // ---- Environment, relay, billing, login ----------------------------------------------------------------------------------
 
 describe("child environment", () => {
-	const spec = { maxOutputTokens: 1000, noCache: false, clientApp: "test/0" };
+	const spec = { maxOutputTokens: 1000, contextWindow: 1_000_000, noCache: false, clientApp: "test/0" };
 
 	it("removes every switch that would move Claude Code off the subscription", () => {
 		const env = childEnv(
@@ -671,6 +692,16 @@ describe("child environment", () => {
 		assert.equal(env.CLAUDE_CODE_TOTAL_TOKENS_REMINDER, "off");
 		assert.equal(env.DISABLE_PROMPT_CACHING, undefined);
 		assert.equal(childEnv({}, { ...spec, noCache: true }).DISABLE_PROMPT_CACHING, "1");
+	});
+
+	it("gives Claude Code the model's window, so that Pi Roam compacts before Claude Code refuses a request", () => {
+		// Pi Roam's default `reserveTokens`: it compacts this many tokens before the window.
+		const reserve = 16_384;
+		for (const contextWindow of [200_000, 1_000_000]) {
+			const env = childEnv({ CLAUDE_CODE_MAX_CONTEXT_TOKENS: "5" }, { ...spec, contextWindow });
+			const refusesAt = Number(env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) - REFUSAL_MARGIN;
+			assert.ok(refusesAt > contextWindow - reserve, `${contextWindow}: ${refusesAt}`);
+		}
 	});
 
 	it("points Claude Code at the relay when there is one", () => {

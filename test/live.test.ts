@@ -59,6 +59,7 @@ describe("live: the bridge with Claude Code", { skip: !LIVE && "set CLAUDE_SUB_L
 		const request: ClaudeRequest = {
 			model: MODEL,
 			maxTokens: 2000,
+			contextWindow: 200_000,
 			systemPrompt: "You are a test assistant. Follow the instructions exactly.",
 			tools,
 			messages,

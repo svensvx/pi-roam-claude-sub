@@ -26,9 +26,11 @@ export interface SessionSpec {
 	readonly tools: readonly Tool[];
 	readonly toolsHash: string;
 	readonly thinking: Thinking;
-	/** Names the thinking and cache settings: a process keeps those it started with. */
+	/** Names the thinking, cache and token settings: a process keeps those it started with. */
 	readonly settingsKey: string;
 	readonly maxOutputTokens: number;
+	/** The model's context window in tokens. */
+	readonly contextWindow: number;
 	/** No prompt cache (Pi Roam asked for none). */
 	readonly noCache: boolean;
 	/** The Claude Code session to resume, cut after entry `at` when given; none: a new session. */
@@ -76,10 +78,16 @@ export interface ClaudeSession {
 	close(): void;
 }
 
+/**
+ * Claude Code refuses a request this many tokens before the window it assumes, and sends nothing ("Prompt is too long").
+ * Pi Roam compacts later than that (16,384 tokens before the window), so Claude Code gets a window this much larger.
+ */
+export const REFUSAL_MARGIN = 23_000;
+
 /** The environment of a Claude Code process. */
 export function childEnv(
 	base: Readonly<Record<string, string | undefined>>,
-	spec: Pick<SessionSpec, "baseUrl" | "noCache" | "maxOutputTokens" | "clientApp">,
+	spec: Pick<SessionSpec, "baseUrl" | "noCache" | "maxOutputTokens" | "contextWindow" | "clientApp">,
 ): Record<string, string | undefined> {
 	return {
 		...base,
@@ -106,6 +114,8 @@ export function childEnv(
 		CLAUDE_CODE_TOTAL_TOKENS_REMINDER: "off",
 		...(spec.noCache ? { DISABLE_PROMPT_CACHING: "1" } : {}),
 		CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(spec.maxOutputTokens),
+		// Without this, Claude Code uses its own table: a model newer than the pinned version got 200,000 tokens there.
+		CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(spec.contextWindow + REFUSAL_MARGIN),
 	};
 }
 

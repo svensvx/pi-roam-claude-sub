@@ -28,6 +28,10 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
   change of a thing value is the next version with a migration (`pi:data`). `test/server.test.ts` pins the
   fingerprint of every version: add the new one there.
 - `@anthropic-ai/claude-agent-sdk` is pinned: the Claude Code it brings builds the requests, and Anthropic classifies them (plan limits or usage credits) from them. After an update, run the live test.
+- Claude Code refuses a request about 23,000 tokens before the window it assumes: "Prompt is too long", a synthetic
+  message with no request to Anthropic. `childEnv` gives it the catalog's window plus that margin
+  (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`), so Pi Roam's compaction comes first. After an SDK update, check that the margin
+  still holds: with a stand-in for Anthropic that reports `contextWindow - 16_384` tokens, the next turn must be sent.
 - The relay's filter matches Claude Code 2.1.304's reminder text. If the live test shows `removed=0`, the text changed: update `SESSION_CONTEXT` in `bridge/relay.ts`.
 
 ## Gotchas

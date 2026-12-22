@@ -54,6 +54,7 @@ export function claudeRequest(
 	return {
 		model: model.id,
 		maxTokens: options?.maxTokens ?? model.maxTokens,
+		contextWindow: model.contextWindow,
 		systemPrompt: head === undefined ? "" : getSystemMessageText(head),
 		tools: getCurrentTools(context.messages).map(toToolDeclaration),
 		messages,

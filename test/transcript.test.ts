@@ -62,6 +62,7 @@ function request(messages: TurnMessage[], systemPrompt = "sys"): ClaudeRequest {
 	return {
 		model: "claude-sonnet-5-5",
 		maxTokens: 1000,
+		contextWindow: 200_000,
 		systemPrompt,
 		tools: [{ name: "read", description: "Read a file", parameters: { type: "object", properties: {} } }],
 		messages,

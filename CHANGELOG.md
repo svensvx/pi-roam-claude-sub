@@ -7,6 +7,8 @@
   login of the Pi's machine.
 - A bridge process that runs the Claude Agent SDK for each session, with one Claude Code process per conversation:
   Pi Roam's tools as an MCP server, live tool rounds, resumes from Claude Code's transcripts, synthesized history.
+- Claude Code gets each model's context window from the catalog, so a model that Claude Code does not know yet keeps its
+  full window, and Pi Roam compacts before Claude Code refuses a request.
 - Later system prompt changes go to Claude Code as reminders, so the prompt cache stays.
 - The plan usage (5-hour and 7-day limits) in the composer's status row while a conversation runs on a Claude Code
   model, with the reset times in a popover; the same in the provider's Settings.

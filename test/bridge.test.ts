@@ -43,6 +43,7 @@ describe("bridge process", () => {
 		const request: ClaudeRequest = {
 			model: "claude-haiku-4-5",
 			maxTokens: 100,
+			contextWindow: 200_000,
 			systemPrompt: "",
 			tools: [],
 			messages: [],

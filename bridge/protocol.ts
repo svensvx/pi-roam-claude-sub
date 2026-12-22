@@ -37,6 +37,8 @@ export interface ClaudeRequest {
 	readonly model: string;
 	/** The most output tokens of one answer. */
 	readonly maxTokens: number;
+	/** The model's context window in tokens, as Pi Roam's catalog gives it. */
+	readonly contextWindow: number;
 	/** The system prompt as the conversation started with it. Later changes are `PromptUpdate` messages. */
 	readonly systemPrompt: string;
 	/** The tools in effect now. */
