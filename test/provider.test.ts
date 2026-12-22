@@ -2,10 +2,10 @@
 // the routes (live, resume, synth, fresh), busy processes, the process pool, and the failures a person can fix.
 
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-roam/v1/worker";
 import { AnchorRegistry } from "../bridge/anchors.ts";
 import type { AnswerEvent, ClaudeRequest, TurnMessage } from "../bridge/protocol.ts";
@@ -14,8 +14,10 @@ import { type ClaudeSession, childEnv, type SessionEvent, type SessionSpec } fro
 import type { UserBlock } from "../bridge/transcript.ts";
 import { AsyncQueue } from "../bridge/util.ts";
 
-// Synthesized transcripts go to a folder of the test's own.
-process.env.CLAUDE_CONFIG_DIR = mkdtempSync(join(tmpdir(), "claude-config-"));
+// Every folder of the tests, synthesized transcripts included, is in one temp folder, removed at the end.
+const TEMP = mkdtempSync(join(tmpdir(), "claude-sub-provider-"));
+process.env.CLAUDE_CONFIG_DIR = join(TEMP, "claude");
+after(() => rmSync(TEMP, { recursive: true, force: true }));
 
 const SYSTEM = "system prompt";
 const TOOLS = [{ name: "read", description: "Read a file", parameters: { type: "object", properties: {} } }];
@@ -153,8 +155,8 @@ function harness(
 	script: object[][],
 	options: Partial<ProviderOptions> & { folder?: string; anchors?: AnchorRegistry } = {},
 ) {
-	const folder = options.folder ?? mkdtempSync(join(tmpdir(), "folder-"));
-	const anchors = options.anchors ?? new AnchorRegistry(join(mkdtempSync(join(tmpdir(), "anchors-")), "a.jsonl"));
+	const folder = options.folder ?? mkdtempSync(join(TEMP, "folder-"));
+	const anchors = options.anchors ?? new AnchorRegistry(join(mkdtempSync(join(TEMP, "anchors-")), "a.jsonl"));
 	const created: FakeSession[] = [];
 	const forks: { sessionId: string; folder: string; at: string }[] = [];
 	const signedIn: boolean[] = [];

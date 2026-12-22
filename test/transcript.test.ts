@@ -2,10 +2,10 @@
 // written as a Claude Code transcript, and the anchor file.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-roam/v1/worker";
 import { AnchorRegistry } from "../bridge/anchors.ts";
 import { synthesizeSession } from "../bridge/history.ts";
@@ -19,6 +19,10 @@ import {
 	userTurnBlocks,
 } from "../bridge/transcript.ts";
 import { stableStringify } from "../bridge/util.ts";
+
+/** Every folder of the tests, removed at the end. */
+const TEMP = mkdtempSync(join(tmpdir(), "claude-sub-transcript-"));
+after(() => rmSync(TEMP, { recursive: true, force: true }));
 
 const usage = {
 	input: 0,
@@ -162,11 +166,11 @@ describe("conversion", () => {
 
 describe("synthesizeSession", () => {
 	it("writes a linked Claude Code transcript that ends at the last assistant message", () => {
-		const config = mkdtempSync(join(tmpdir(), "claude-config-"));
+		const config = mkdtempSync(join(TEMP, "claude-config-"));
 		const before = process.env.CLAUDE_CONFIG_DIR;
 		process.env.CLAUDE_CONFIG_DIR = config;
 		try {
-			const folder = mkdtempSync(join(tmpdir(), "folder-"));
+			const folder = mkdtempSync(join(TEMP, "folder-"));
 			const { sessionId, at } = synthesizeSession(folder, "claude-sonnet-5-5", [
 				user("q"),
 				assistant([
@@ -207,7 +211,7 @@ describe("synthesizeSession", () => {
 
 describe("AnchorRegistry", () => {
 	it("keeps anchors across instances, and skips lines it can't read", () => {
-		const file = join(mkdtempSync(join(tmpdir(), "anchors-")), "deep", "a.jsonl");
+		const file = join(mkdtempSync(join(TEMP, "anchors-")), "deep", "a.jsonl");
 		const anchor = { sessionId: "s", messageId: "m", folder: "/x", entryUuid: "u" };
 		new AnchorRegistry(file).put("k1", anchor);
 		assert.deepEqual(new AnchorRegistry(file).get("k1"), anchor);

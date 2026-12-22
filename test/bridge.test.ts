@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { type ChildProcess, fork } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -26,8 +26,10 @@ const exited = (child: ChildProcess) =>
 	new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));
 
 describe("bridge process", () => {
-	it("refuses a conversation that ends with an answer, without Claude Code", async () => {
-		const child = start([join(mkdtempSync(join(tmpdir(), "bridge-")), "anchors.jsonl")]);
+	it("refuses a conversation that ends with an answer, without Claude Code", async (t) => {
+		const temp = mkdtempSync(join(tmpdir(), "claude-sub-bridge-"));
+		t.after(() => rmSync(temp, { recursive: true, force: true }));
+		const child = start([join(temp, "anchors.jsonl")]);
 		const events: AnswerEvent[] = [];
 		const done = new Promise<void>((resolve, reject) => {
 			child.on("message", (m: FromBridge) => {
