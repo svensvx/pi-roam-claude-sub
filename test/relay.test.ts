@@ -12,7 +12,7 @@ import {
 	stripSessionContext,
 } from "../bridge/relay.ts";
 
-// The block as Claude Code 2.1.304 sends it, with a placeholder address.
+// The block as Claude Code sends it, with a placeholder address. `claude-code.test.ts` checks the real one.
 const FIRST = `<system-reminder>
 As you answer the user's questions, you can use the following context:
 # userEmail
@@ -112,6 +112,28 @@ describe("session-context filter", () => {
 		assert.deepEqual(body.messages[0].content, [
 			{ type: "text", text: "a", cache_control: cc },
 			{ type: "text", text: "b" },
+		]);
+	});
+
+	it("removes the block behind a tool's own result, and never the result itself", () => {
+		const cc = { type: "ephemeral" };
+		const result = (content: object[]) => ({ type: "tool_result", tool_use_id: "t", content });
+		const own = { type: "text", text: FIRST };
+		const body = {
+			messages: [
+				{
+					role: "user",
+					content: [
+						result([own]),
+						result([own, { type: "text", text: "found\n" }, { type: "text", text: CHANGED, cache_control: cc }]),
+					],
+				},
+			],
+		};
+		assert.equal(stripSessionContext(body), 1);
+		assert.deepEqual(body.messages[0].content, [
+			result([own]),
+			result([own, { type: "text", text: "found\n", cache_control: cc }]),
 		]);
 	});
 

@@ -10,9 +10,10 @@ import type { AddressInfo } from "node:net";
 import type { PlanReport, PlanWindow } from "../contract.ts";
 
 /**
- * Claude Code's session-context reminder: the account email (and, outside Pi Roam, project and git status). Claude
- * Code adds it to the first user message of every request as a text block of its own. Its three headers are those of
- * Claude Code 2.1.304: the first one, a change, and a re-read.
+ * Claude Code's session-context reminder: the account email (and, outside Pi Roam, project and git status). Every
+ * request has it, as a text block of its own: in the first user message, or in the last one when a new process goes on
+ * from a transcript that the bridge wrote. When that message is a tool result, it stands behind the tool's own blocks.
+ * Its three headers are those of Claude Code 2.1.355: the first one, a change, and a re-read.
  */
 const SESSION_CONTEXT =
 	/^<system-reminder>\n(?:As you answer the user's questions, you can use the following context:|The session context (?:was re-read|has changed)[^\n]*)\n[\s\S]*<\/system-reminder>\s*$/;
@@ -21,12 +22,11 @@ export function isSessionContextReminder(text: string): boolean {
 	return SESSION_CONTEXT.test(text) && text.indexOf("<system-reminder>", 1) === -1;
 }
 
-type Block = { type?: unknown; text?: unknown; cache_control?: unknown };
+type Block = { type?: unknown; text?: unknown; content?: unknown; cache_control?: unknown };
 
 /**
- * Removes Claude Code's session-context reminders from the user messages of a Messages request body, in place. The
- * cache breakpoint of a removed block moves to a neighbour, so the cached prefix stays where Claude Code put it.
- * Answers the number of blocks removed.
+ * Removes Claude Code's session-context reminders from the user messages of a Messages request body, in place. Answers
+ * the number of blocks removed.
  */
 export function stripSessionContext(body: unknown): number {
 	const messages = (body as { messages?: unknown } | null)?.messages;
@@ -34,26 +34,37 @@ export function stripSessionContext(body: unknown): number {
 	let removed = 0;
 	for (const m of messages as { role?: unknown; content?: unknown }[]) {
 		if (m?.role !== "user" || !Array.isArray(m.content)) continue;
-		const blocks = m.content as Block[];
-		const drop = blocks.map(
-			(b) => b?.type === "text" && typeof b.text === "string" && isSessionContextReminder(b.text),
-		);
-		// A user message keeps at least one block: one that holds only the reminder stays as it is.
-		if (!drop.some(Boolean) || drop.every(Boolean)) continue;
-		for (let i = 0; i < blocks.length; i++) {
-			if (!drop[i] || !blocks[i]!.cache_control) continue;
-			let j = i - 1;
-			while (j >= 0 && drop[j]) j--;
-			if (j < 0) {
-				j = i + 1;
-				while (j < blocks.length && drop[j]) j++;
-			}
-			if (j < blocks.length && !blocks[j]!.cache_control) blocks[j]!.cache_control = blocks[i]!.cache_control;
-		}
-		m.content = blocks.filter((_, i) => !drop[i]);
-		removed += blocks.length - (m.content as Block[]).length;
+		// A tool result's first block is the tool's own (the bridge sends no empty result): only later ones can go.
+		for (const b of m.content as Block[]) if (b?.type === "tool_result") removed += dropReminders(b, 1);
+		removed += dropReminders(m, 0);
 	}
 	return removed;
+}
+
+/**
+ * Removes the reminders among the content blocks of `holder` (a message or a tool result) from index `from` on. The
+ * cache breakpoint of a removed block moves to a neighbour, so the cached prefix stays where Claude Code put it.
+ */
+function dropReminders(holder: { content?: unknown }, from: number): number {
+	if (!Array.isArray(holder.content)) return 0;
+	const blocks = holder.content as Block[];
+	const drop = blocks.map(
+		(b, i) => i >= from && b?.type === "text" && typeof b.text === "string" && isSessionContextReminder(b.text),
+	);
+	// The content keeps at least one block: one that holds only the reminder stays as it is.
+	if (!drop.some(Boolean) || drop.every(Boolean)) return 0;
+	for (let i = 0; i < blocks.length; i++) {
+		if (!drop[i] || !blocks[i]!.cache_control) continue;
+		let j = i - 1;
+		while (j >= 0 && drop[j]) j--;
+		if (j < 0) {
+			j = i + 1;
+			while (j < blocks.length && drop[j]) j++;
+		}
+		if (j < blocks.length && !blocks[j]!.cache_control) blocks[j]!.cache_control = blocks[i]!.cache_control;
+	}
+	holder.content = blocks.filter((_, i) => !drop[i]);
+	return drop.filter(Boolean).length;
 }
 
 /** `body` without the session-context reminder when it is a Messages request that holds one. */
