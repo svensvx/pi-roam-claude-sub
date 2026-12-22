@@ -75,14 +75,17 @@ describe("svx.claude-sub.provider", () => {
 });
 
 describe("kind versions", () => {
-	it("keeps version 1 as the store recorded it, and grows the plan members in version 2", () => {
-		// Pi Roam's things store records a kind by version: a changed contract at the same version is refused.
-		assert.equal(ClaudeSubKindV1.contract.version, 1);
-		assert.equal(ClaudeSubKind.contract.version, 2);
+	it("keeps every recorded version of the kind as it was", () => {
+		// A Pi's things store records each version of the kind it served. A changed contract at a recorded version is
+		// refused (`contract_mismatch`), and the provider drops out of every session. A change is the next version
+		// (`ClaudeSubKind.evolve`); then add its fingerprint here.
 		assert.equal(ClaudeSubKind.name, ClaudeSubKindV1.name);
 		assert.deepEqual(
-			ClaudeSubKind.info.versions.map((v) => v.contract.version),
-			[1, 2],
+			ClaudeSubKind.info.versions.map((v) => [v.contract.version, v.contract.fingerprint]),
+			[
+				[1, "2826a4f2c688be5f"],
+				[2, "ec14ce6ea986f067"],
+			],
 		);
 	});
 });

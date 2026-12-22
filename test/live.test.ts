@@ -45,8 +45,11 @@ describe("live: the bridge with Claude Code", { skip: !LIVE && "set CLAUDE_SUB_L
 		});
 	});
 
-	after(() => {
+	after(async () => {
+		// The bridge ends its Claude Code processes before it exits: their transcripts are complete then.
+		const exited = new Promise((resolve) => child.once("exit", resolve));
 		child.disconnect();
+		await exited;
 		rmSync(projectDir(folder), { recursive: true, force: true });
 		rmSync(folder, { recursive: true, force: true });
 	});

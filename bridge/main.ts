@@ -106,16 +106,20 @@ process.on("message", (message: ToBridge) => {
 
 let ending = false;
 
+/** Ends the bridge: its Claude Code processes first, so they finish their transcripts, then the relay. */
 function end(code: number): void {
 	if (ending) return;
 	ending = true;
 	process.exitCode = code;
-	provider.shutdown();
 	const closing = relay;
 	relay = undefined;
-	void closing?.then((r) => r.close()).catch(() => {});
-	// Give the Claude Code processes a moment to see their input close.
-	setTimeout(() => process.exit(code), 200).unref();
+	void provider
+		.shutdown()
+		.then(() => closing?.then((r) => r.close()))
+		.catch(() => {})
+		.finally(() => process.exit(code));
+	// A last bound, whatever hangs.
+	setTimeout(() => process.exit(code), 10_000).unref();
 }
 
 process.on("disconnect", () => end(0));

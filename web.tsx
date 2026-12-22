@@ -101,7 +101,8 @@ function ClaudeSettings({ held }: ThingSettingsProps<typeof ClaudeSubKind, typeo
 				<ValueRow label={t("fiveHour")} value={<WindowText now={now} window={plan.fiveHour} />} />
 				<ValueRow label={t("sevenDay")} value={<WindowText now={now} window={plan.sevenDay} />} />
 			</RowList>
-			<Text>{plan.at > 0 ? t("joined", t("usageNote", plan.at), t("signInNote")) : t("signInNote")}</Text>
+			{plan.at > 0 ? <Text>{t("usageNote", plan.at)}</Text> : null}
+			<Text>{t("signInNote")}</Text>
 		</Stack>
 	);
 }

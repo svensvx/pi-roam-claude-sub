@@ -107,7 +107,7 @@ export class ClaudeCodeProvider {
 				tools: t.tools,
 				toolsHash: t.toolsHash,
 				thinking: request.thinking,
-				settingsKey: JSON.stringify([request.thinking, request.noCache]),
+				settingsKey: JSON.stringify([request.thinking, request.noCache, request.maxTokens]),
 				maxOutputTokens: request.maxTokens,
 				noCache: request.noCache,
 				clientApp: this.#options.clientApp,
@@ -187,10 +187,16 @@ export class ClaudeCodeProvider {
 	}
 
 	/** Closes every process. */
-	shutdown(): void {
-		for (const s of new Set([...this.#sessions, ...this.#all])) this.#drop(s);
+	/**
+	 * Closes every process. Settles once they all exited (Claude Code writes its last transcript entries as it ends),
+	 * or after `waitMs`.
+	 */
+	async shutdown(waitMs = 5000): Promise<void> {
+		const all = new Set([...this.#sessions, ...this.#all]);
+		for (const s of all) this.#drop(s);
 		if (this.#timer !== undefined) clearInterval(this.#timer);
 		this.#timer = undefined;
+		await within(Promise.all([...all].map((s) => s.exited)), waitMs);
 	}
 
 	#log(text: string): void {
@@ -263,7 +269,8 @@ export class ClaudeCodeProvider {
 	#liveFor(t: Transcript, spec: SessionSpec): ClaudeSession | undefined {
 		const n = t.messages.length;
 		for (const s of this.#sessions) {
-			if (s.dead || s.busy || s.count > n || t.chain[s.count] !== s.chain) continue;
+			// The process must have consumed a strict prefix: the new messages are what it gets now.
+			if (s.dead || s.busy || s.count >= n || t.chain[s.count] !== s.chain) continue;
 			if (
 				s.spec.systemPrompt !== spec.systemPrompt ||
 				s.spec.toolsHash !== spec.toolsHash ||
@@ -274,10 +281,9 @@ export class ClaudeCodeProvider {
 			const tail = t.messages.slice(s.count);
 			if (tail.some((m) => m.role === "assistant")) continue;
 			const results = new Set(tail.flatMap((m) => (m.role === "toolResult" ? [m.toolCallId] : [])));
-			// Within a turn, the tail answers every waiting tool call. After a turn, it answers none, but those
-			// Claude Code answered itself.
-			if (s.awaiting.size > 0 && ![...s.awaiting].every((id) => results.has(id))) continue;
-			if (s.awaiting.size === 0 && [...results].some((id) => !s.servedByClaude.has(id))) continue;
+			// Within a turn, the tail answers every waiting tool call. After a turn, it has no tool results: they would
+			// reach Claude Code without their calls (a resume writes them in place).
+			if (s.awaiting.size > 0 ? ![...s.awaiting].every((id) => results.has(id)) : results.size > 0) continue;
 			return s;
 		}
 		return undefined;
@@ -471,13 +477,7 @@ export class ClaudeCodeProvider {
 
 	async #waitExited(sessionId: string): Promise<void> {
 		const exited = this.#closing.get(sessionId);
-		if (exited === undefined) return;
-		let timer: NodeJS.Timeout | undefined;
-		const late = new Promise((resolve) => {
-			timer = setTimeout(resolve, 10_000);
-		});
-		await Promise.race([exited, late]);
-		clearTimeout(timer);
+		if (exited !== undefined) await within(exited, 10_000);
 	}
 
 	/** Keeps at most `maxSessions` idle processes. A request's own process never goes, so the pool may grow for a while. */
@@ -657,6 +657,16 @@ function stopOf(reason: string | null | undefined): StopReason {
 		default:
 			return "stop";
 	}
+}
+
+/** Waits for `promise`, at most `ms` milliseconds. */
+async function within(promise: Promise<unknown>, ms: number): Promise<void> {
+	let timer: NodeJS.Timeout | undefined;
+	const late = new Promise<void>((resolve) => {
+		timer = setTimeout(resolve, ms);
+	});
+	await Promise.race([promise, late]);
+	clearTimeout(timer);
 }
 
 /** Forks Claude Code transcript `sessionId` of folder `folder` after entry `at`. */

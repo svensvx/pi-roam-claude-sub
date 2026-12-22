@@ -419,7 +419,7 @@ describe("routes", () => {
 			[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), entry("msg_A", "uuid-streamed"), result],
 		]);
 		const a1 = await h.call([user("one")]);
-		h.provider.shutdown();
+		await h.provider.shutdown();
 		const sid = h.created[0]!.sessionId;
 		const h2 = harness([reply("msg_B")], { anchors: h.anchors, folder: h.folder });
 		const a2 = await h2.call([user("one"), a1.msg, user("two")]);
@@ -432,7 +432,7 @@ describe("routes", () => {
 	it("resumes the source transcript when its fork fails", async () => {
 		const h = harness([[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), entry("msg_A", "uuid-A"), result]]);
 		const a1 = await h.call([user("one")]);
-		h.provider.shutdown();
+		await h.provider.shutdown();
 		const sid = h.created[0]!.sessionId;
 		const h2 = harness([reply("msg_B")], {
 			anchors: h.anchors,
@@ -449,7 +449,7 @@ describe("routes", () => {
 	it("does not resume an anchor of another folder", async () => {
 		const h = harness([[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), entry("msg_A", "uuid-A"), result]]);
 		const a1 = await h.call([user("one")]);
-		h.provider.shutdown();
+		await h.provider.shutdown();
 		const h2 = harness([reply("msg_B")], { anchors: h.anchors });
 		const a2 = await h2.call([user("one"), a1.msg, user("two")]);
 		assert.equal(a2.route, "synth");
@@ -471,7 +471,7 @@ describe("routes", () => {
 	it("synthesizes, instead of resuming past them, another provider's turns after a switch back", async () => {
 		const h = harness([[...apiMessage("msg_A", [{ text: "first" }], "end_turn"), entry("msg_A", "uuid-A"), result]]);
 		const a1 = await h.call([user("one")]);
-		h.provider.shutdown();
+		await h.provider.shutdown();
 		const h2 = harness([reply("msg_B")], { anchors: h.anchors, folder: h.folder });
 		const a2 = await h2.call([
 			user("one"),
@@ -631,7 +631,7 @@ describe("process lifetime", () => {
 			{ maxSessions: 16 },
 		);
 		for (let i = 0; i < 5; i++) await h.call([user(`c${i}`)]);
-		h.provider.shutdown();
+		await h.provider.shutdown();
 		assert.equal(running(h), 0);
 	});
 });

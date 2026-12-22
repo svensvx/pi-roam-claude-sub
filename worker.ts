@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { pluginFile } from "@earendil-works/chord/plugins";
-import { BACKGROUND_CONTEXT, contribute, defineFacet } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, contribute, defineFacet, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { createProvider, WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import {
@@ -38,7 +38,7 @@ export default defineFacet((host, self) => {
 					script,
 					args: [join(runtime.value.dir, "claude-code-anchors.jsonl")],
 					folder: () => claudeCodeFolder(settings.value, held.value),
-					onPlan: (plan) => report(plan, held.value, runtime.value),
+					onPlan: (plan) => report(plan, held.value),
 				}),
 			(opened) => opened.close(),
 		);
@@ -77,16 +77,19 @@ function onThisDevice(machine: string, holding: Holding | undefined | null): boo
 	return false;
 }
 
+/** How long a plan report may take. */
+const REPORT_MS = 10_000;
+
 /** Reports `plan` to the provider things the agent holds. A report is best effort: a failed one waits for the next. */
-function report(plan: PlanReport, holding: Holding | undefined | null, runtime: WorkerRuntime): void {
+function report(plan: PlanReport, holding: Holding | undefined | null): void {
 	// The kind's slot holds only things of the kind.
 	const things = (holding?.things.get(ClaudeSubKind.name) ?? []) as unknown as readonly HeldThing<
 		typeof ClaudeSubKind
 	>[];
 	for (const { ref } of things) {
+		// The `report` tick gives it to the agents; a reference without it reports nothing.
 		if (ref.reportPlan === undefined) continue;
-		void runtime.host
-			.root(async (ctx) => ref.reportPlan?.(plan, ctx), BACKGROUND_CONTEXT)
-			.catch((error: unknown) => console.warn("claude-sub: a plan report failed:", error));
+		const context = withAbortSignal(AbortSignal.timeout(REPORT_MS), BACKGROUND_CONTEXT);
+		ref.reportPlan(plan, context).catch((error: unknown) => console.warn("claude-sub: a plan report failed:", error));
 	}
 }
