@@ -240,6 +240,23 @@ for (const model of Object.keys(MODELS) as ModelId[]) {
 			await provider.shutdown();
 		});
 
+		it("sends long tool results in full", async () => {
+			const { provider, ask } = start(model);
+			script.push({ calls: 2 });
+			const history = [user("look")];
+			const first = await ask(history);
+			const long = "0123456789".repeat(6_000);
+			history.push(first, ...callsOf(first).map((c) => result(c.id, [text(long)])));
+			await ask(history);
+			const sent = Object.values(resultsOf(requests.at(-1)!));
+			assert.deepEqual(
+				sent.map((t) => t.length),
+				[long.length, long.length],
+				sent[0]!.slice(0, 200),
+			);
+			await provider.shutdown();
+		});
+
 		it("sends nothing more once a process that waits for tool results closes", async () => {
 			const { provider, ask } = start(model);
 			script.push({ calls: 1 });

@@ -9,6 +9,8 @@
   Pi Roam's tools as an MCP server, live tool rounds, resumes from Claude Code's transcripts, synthesized history.
 - Claude Code gets each model's context window from the catalog, so a model that Claude Code does not know yet keeps its
   full window, and Pi Roam compacts before Claude Code refuses a request.
+- Claude gets long tool results in full. Without a limit from the tool, Claude Code shows it only the start of a result
+  over 50,000 characters.
 - Later system prompt changes go to Claude Code as reminders, so the prompt cache stays.
 - When the bridge goes away (an apply, a crash), Pi Roam sends the request again to a new one.
 - The plan usage (5-hour and 7-day limits) in the composer's status row while a conversation runs on a Claude Code

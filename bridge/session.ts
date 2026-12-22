@@ -88,6 +88,13 @@ export interface ClaudeSession {
  */
 export const REFUSAL_MARGIN = 23_000;
 
+/**
+ * The longest tool result, in characters, that Claude gets in full. A tool that declares no limit gets 50,000: Claude
+ * Code moves a longer result to a file and shows Claude only its start. Pi Roam cuts the results itself, so each tool
+ * declares the highest limit that Claude Code takes.
+ */
+const MAX_RESULT_CHARS = 500_000;
+
 /** The environment of a Claude Code process. */
 export function childEnv(
 	base: Readonly<Record<string, string | undefined>>,
@@ -235,6 +242,7 @@ export class LiveSession implements ClaudeSession {
 			name: t.name,
 			description: t.description,
 			inputSchema: { type: "object" as const, ...(JSON.parse(JSON.stringify(t.parameters ?? {})) as object) },
+			_meta: { "anthropic/maxResultSizeChars": MAX_RESULT_CHARS },
 		}));
 		server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: list }));
 		server.server.setRequestHandler(CallToolRequestSchema, async (request) => {
