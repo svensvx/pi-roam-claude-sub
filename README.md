@@ -20,7 +20,8 @@ This is an independent project. Anthropic did not make it and does not endorse i
 
 1. Install the plugin: on the Plugins page, choose **Add plugin** and enter
    `https://github.com/svensvx/pi-roam-claude-sub`. Or run
-   `pi-roam plugin install https://github.com/svensvx/pi-roam-claude-sub`.
+   `pi-roam plugin install https://github.com/svensvx/pi-roam-claude-sub`. This takes a few minutes: the Agent
+   SDK brings its own Claude Code (about 340 MB).
 2. The plugin adds the model provider **Claude Subscription** to Global. Every session of your Pi can use its models.
 3. Choose your model under **Session defaults** on Home, or in a session. Until you choose one, Pi takes the first model
    by name, which is a Claude Fable model. A Pro plan does not include Fable: choose Opus or Sonnet there.
