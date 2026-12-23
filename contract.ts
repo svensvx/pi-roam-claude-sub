@@ -1,4 +1,4 @@
-// The Claude Code provider kind (`svx.claude-sub.provider`): a model provider whose models run through the Claude Agent
+// The Claude Subscription provider kind (`svx.claude-sub.provider`): a model provider whose models run through the Claude Agent
 // SDK on the Claude Code login of this machine. The plugin seeds one in Pi, so every session can use its models. The
 // worker facet makes the requests; the provider thing shows the login and the plan usage that the workers report.
 // Data only: every facet imports this file.
@@ -7,6 +7,9 @@ import { bool, nul, num, obj, oneOf, opt, type Static, viewer } from "@earendil-
 import { ModelProvider, type ProviderTypeId } from "@earendil-works/pi-roam/v1/providers";
 import { messages } from "./messages.ts";
 import { claudeSubPlugin } from "./plugin.ts";
+
+/** The provider's name. A provider that a Pi has already keeps its own: the name is a thing's data. */
+export const PROVIDER_NAME = "Claude Subscription";
 
 /** The pi-ai provider id of the models. */
 export const PROVIDER_TYPE = "claude-sdk" as ProviderTypeId;
@@ -62,7 +65,7 @@ export const ClaudeSubKindV1 = claudeSubPlugin.thing("provider", {
 	implements: ModelProvider,
 	version: 1,
 	// One in Pi: the Claude Code login is the login of this machine. Turn the plugin off to remove it.
-	seed: { name: "Claude Code", input: {} },
+	seed: { name: PROVIDER_NAME, input: {} },
 	input: obj({}),
 	ticks: {},
 });

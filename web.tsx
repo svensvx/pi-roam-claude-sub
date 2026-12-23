@@ -173,7 +173,7 @@ function PlanFooter({ where }: ComposerButtonProps) {
 }
 
 /**
- * The usage while conversation `conversation` of session `session` runs on a model of a Claude Code provider that
+ * The usage while conversation `conversation` of session `session` runs on a model of this plugin's provider that
  * reaches `workspace` (the session's place).
  */
 function ConversationPlan({

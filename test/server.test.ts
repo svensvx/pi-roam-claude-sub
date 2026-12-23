@@ -14,7 +14,7 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { claudeDefinition } from "../catalog.ts";
-import { ClaudeSubKind, ClaudeSubKindV1 } from "../contract.ts";
+import { ClaudeSubKind, ClaudeSubKindV1, PROVIDER_NAME } from "../contract.ts";
 import { claudeSubPlugin } from "../plugin.ts";
 import claudeServer from "../server.ts";
 
@@ -28,7 +28,7 @@ async function provider(t: TestContext) {
 		context,
 	);
 	t.after(() => k.close());
-	const thing = await k.thingIn(k.pi, "Claude Code");
+	const thing = await k.thingIn(k.pi, PROVIDER_NAME);
 	const maker = await k.person("Maker");
 	await k.role(k.pi, thing, { kind: "person", person: maker.person }, "admin");
 	const reader = await k.person("Reader");

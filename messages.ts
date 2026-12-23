@@ -20,7 +20,7 @@ const percent = (used: number) => formatNumber(used, PERCENT);
 
 export const messages = claudeSubPlugin.messages({
 	en: {
-		kindTitle: "Claude Code",
+		kindTitle: "Claude Subscription",
 		tickReport: "Report plan usage",
 		statusReady: "Uses the Claude Code login on this machine",
 		statusSignedOut: "Claude Code is not signed in on this machine",
@@ -44,7 +44,7 @@ export const messages = claudeSubPlugin.messages({
 		refreshRefused: "This Pi fetches no model catalogs: the models are those that come with Pi.",
 	},
 	de: {
-		kindTitle: "Claude Code",
+		kindTitle: "Claude Subscription",
 		tickReport: "Plan-Nutzung melden",
 		statusReady: "Nutzt die Claude-Code-Anmeldung auf diesem Gerät",
 		statusSignedOut: "Claude Code ist auf diesem Gerät nicht angemeldet",

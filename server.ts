@@ -25,7 +25,14 @@ import {
 import { ServerRuntime, thingServer } from "@earendil-works/pi-roam/v1/server";
 import { ModelDefinitions, ModelRows, modelRows, setPromptCache } from "@earendil-works/pi-roam/v1/server/providers";
 import { type ClaudeCatalog, LiveCatalog, shippedModels } from "./catalog.ts";
-import { ClaudeSubKind, LOGIN_KEY, type PlanState, PlanState as PlanStateSchema, PROVIDER_TYPE } from "./contract.ts";
+import {
+	ClaudeSubKind,
+	LOGIN_KEY,
+	type PlanState,
+	PlanState as PlanStateSchema,
+	PROVIDER_NAME,
+	PROVIDER_TYPE,
+} from "./contract.ts";
 import { messages } from "./messages.ts";
 import { claudeSubPlugin } from "./plugin.ts";
 
@@ -126,7 +133,7 @@ export default defineFacet((host, self) => {
 					[plan.value],
 					([now]): ModelProviderInfo => ({
 						providerType: PROVIDER_TYPE,
-						providerName: "Claude Code",
+						providerName: PROVIDER_NAME,
 						method: "oauth",
 						status: now.signedIn === false ? "signInAgain" : "signedIn",
 						catalog: { kind: "listed" },

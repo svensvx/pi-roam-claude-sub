@@ -2,7 +2,7 @@
 
 ### Added
 
-- Model provider **Claude Code** (`svx.claude-sub.provider`), in Global: the Claude models of Pi Roam's Anthropic
+- Model provider **Claude Subscription** (`svx.claude-sub.provider`), in Global: the Claude models of Pi Roam's Anthropic
   catalog with pi.dev's newer catalog over it (checked every 4 hours, and with Refresh models), on the Claude Code
   login of the Pi's machine.
 - A bridge process that runs the Claude Agent SDK for each session, with one Claude Code process per conversation:

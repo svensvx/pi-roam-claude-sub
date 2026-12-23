@@ -18,7 +18,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { ModelProviderCode } from "@earendil-works/pi-roam/v1/worker/providers";
 import { Bridge } from "./client.ts";
-import { ClaudeSubKind, LOGIN_KEY, MODEL_BASE_URL, type PlanReport, PROVIDER_TYPE } from "./contract.ts";
+import { ClaudeSubKind, LOGIN_KEY, MODEL_BASE_URL, type PlanReport, PROVIDER_NAME, PROVIDER_TYPE } from "./contract.ts";
 import { claudeSubPlugin } from "./plugin.ts";
 
 /** The kind's part gives the agent nothing: it only holds the provider thing, for the plan reports. */
@@ -44,7 +44,7 @@ export default defineFacet((host, self) => {
 		);
 		const provider = createProvider({
 			id: PROVIDER_TYPE,
-			name: "Claude Code",
+			name: PROVIDER_NAME,
 			baseUrl: MODEL_BASE_URL,
 			// pi-ai needs a key to count the provider as signed in. Claude Code uses its own login.
 			auth: { apiKey: { name: "Claude Code login", resolve: async () => ({ auth: { apiKey: LOGIN_KEY } }) } },

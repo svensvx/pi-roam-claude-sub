@@ -1,6 +1,6 @@
 # pi-claude-sub-roam
 
-Pi Roam plugin `svx.claude-sub` (npm `pi-roam-claude-sub`): Claude models on the Claude Code login of the Pi's machine (a Claude Pro or Max subscription), through the Claude Agent SDK. README.md says what it does for users; this file is for work on it.
+Pi Roam plugin `svx.claude-sub` (GitHub `svensvx/pi-roam-claude-sub`, not on npm): Claude models on the Claude Code login of the Pi's machine (a Claude Pro or Max subscription), through the Claude Agent SDK. README.md says what it does for users; this file is for work on it.
 
 ## Commands
 Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R="$HOME/Library/Application Support/Pi/runtime/<hash>"; PATH="$R/node/bin:$PATH" bun run check`.
@@ -9,8 +9,14 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
 - Check: `bun run check` (tsc, Biome, `pi-roam plugin check`; its dash warning about `claude-sub` is harmless: the kind has no tools).
 - Offline tests: `bun run test`
 - Live test (real Claude Code, about 4 small Haiku requests on the plan): `bun run test:live`. `CLAUDE_SUB_LIVE_LOG=1` prints the bridge's debug log. It must show the routes `fresh, live, resume`, `removed=1` and no `overage-in-use=true`.
-- Package check before a release: `NODE=<node 26> bun run check:package` (packs, installs as Pi Roam installs an npm plugin, runs the bridge test there).
+- Package check before a release: `NODE=<node 26> bun run check:package` (clones the committed files, installs the packages as Pi Roam does, runs the bridge test there).
 - Apply in the running Pi: `pi__control__plugins__apply({})`.
+
+## Release
+People install the plugin from GitHub, and their Pis follow `main`. So a push to `main` is a release: push only what is ready.
+1. Give `package.json`, `plugin.json` and `plugin.ts` the new version, and `CHANGELOG.md` its heading (`test/imports.test.ts` compares them). Pi shows the new entries as "What's new".
+2. Run `check`, `test`, `test:live` and `check:package`.
+3. Commit, tag the commit `v<version>`, and push both.
 
 ## Layout
 - Facets (Pi Roam bundles them): `contract.ts` (the kind, the plan schemas), `server.ts` (models, auth, plan reports), `worker.ts` (request code, plan reports), `web.tsx` + `web.module.css` (Settings status line and rows; the composer footer figure, which `web.module.css` moves to the row's end through `[data-composer-footer]`), `messages.ts` (en, de), `catalog.ts` (models: Pi Roam's Anthropic catalog with pi.dev's newer one over it, checked every 4 hours, saved in the server's cache folder as `svx.claude-sub/anthropic.json`), `client.ts` (the worker's side of the bridge: request building, thinking, IPC, partial message, costs).
@@ -22,6 +28,7 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
 - `bridge/*` imports Pi Roam and `../contract.ts` for types only (`import type`): the production install has no Pi Roam package. pi-ai logic (costs, thinking levels, transcript helpers) belongs in the worker, which has pi-ai.
 - Only erasable TypeScript in `bridge/` (Node strips the types; `erasableSyntaxOnly` is on).
 - The provider id stays `claude-sdk` and the API `claude-agent-sdk`: stored messages name them.
+- The plugin and its provider are named "Claude Subscription", never "Claude Code": [Anthropic's branding rules](https://code.claude.com/docs/en/agent-sdk/overview) for the Agent SDK do not permit that as a product name. Texts say Claude Code only where they mean the program.
 - A kind's contract is its version: the things store records it, and a changed contract at the same version is refused
   (`contract_mismatch`). The kind is at version 2 (`ClaudeSubKindV1` kept for the store's v1; v2 adds `plan`,
   `reportPlan` and the `report` tick). Every change of members or ticks is the next `ClaudeSubKind.evolve(...)`; every
@@ -40,7 +47,7 @@ Use the Pi runtime's Node 26 for checks and tests (the shell's `node` is 22): `R
   catalog not newer than the shipped one is not used. Kind tests have no origin (`ServerRuntime.modelCatalogOrigin`
   is `null`): `test/catalog.test.ts` tests the live path against a local stand-in.
 - Pi Roam's `testPlugin` can't build these facets: the build refuses the copies of Pi Roam's own contracts from the repository's `node_modules`. An apply in a Pi builds them.
-- Pi Roam installs npm plugins with `npm install --omit=dev --legacy-peer-deps --ignore-scripts`: no peer packages and no install scripts. The Agent SDK bundles its own packages and gets its executable from an optional platform package, so it works so. `check:package` proves it.
+- Pi Roam installs a plugin's packages with `npm install --omit=dev --legacy-peer-deps --ignore-scripts`: no peer packages and no install scripts. The Agent SDK bundles its own packages and gets its executable from an optional platform package, so it works so. `check:package` proves it.
 - An apply restarts the bridge only when a facet file changed, because Pi Roam does not see an edit in `bridge/`. After such an edit, stop the old processes while no session runs: `pkill -TERM -f pi-claude-sub-roam/bridge/main`. In both cases the Claude Code processes end, and the next request of each conversation starts a new bridge and resumes from its anchor. Anchors live in the worker's private folder (`claude-code-anchors.jsonl`).
 - Live runs leave Claude Code transcripts in `~/.claude/projects/<folder slug>/`. The live test removes its own.
 - An account with extra usage off is safe for tests: a request that Anthropic would charge to usage credits fails with a 400 and costs nothing.

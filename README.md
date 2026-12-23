@@ -1,4 +1,4 @@
-# Claude Code Subscription
+# Claude Subscription
 
 A Pi Roam plugin that gives your Pi the Claude models of your Claude Pro or Max subscription. The requests go through
 the [Claude Agent SDK](https://docs.claude.com/en/api/agent-sdk/overview) with the Claude Code login of the machine
@@ -14,28 +14,25 @@ This is an independent project. Anthropic did not make it and does not endorse i
 - Pi Roam 1.10 or newer.
 - Claude Code signed in on the machine that runs your Pi: run `claude` in a terminal, then `/login`.
 - A Claude Pro or Max plan. Anthropic's terms for your plan apply to its use through the Agent SDK.
-- For the Mac app: [Node.js](https://nodejs.org) with npm. Pi uses npm to install the plugin's packages.
+- Git, and [Node.js](https://nodejs.org) with npm, on the same machine: Pi installs the plugin with them.
 
 ## Install and use
 
-1. Install the plugin: on the Plugins page, choose **Add plugin** and enter the source for your Pi:
-
-   | Your Pi | Source |
-   | --- | --- |
-   | The Mac app | `git:https://github.com/svensvx/pi-roam-claude-sub` |
-   | `pi-roam` from npm | `npm:pi-roam-claude-sub` |
-
-   The Mac app has no npm of its own, so it refuses `npm:` sources.
-2. The plugin adds the model provider **Claude Code** to Global. Every session of your Pi can use its models.
+1. Install the plugin: on the Plugins page, choose **Add plugin** and enter
+   `https://github.com/svensvx/pi-roam-claude-sub`. Or run
+   `pi-roam plugin install https://github.com/svensvx/pi-roam-claude-sub`.
+2. The plugin adds the model provider **Claude Subscription** to Global. Every session of your Pi can use its models.
 3. Choose your model under **Session defaults** on Home, or in a session. Until you choose one, Pi takes the first model
    by name, which is a Claude Fable model. A Pro plan does not include Fable: choose Opus or Sonnet there.
 
-While a conversation runs on a Claude Code model, the row below the message field shows the plan usage of the last
+Pi checks for updates once a day, and the Plugins page shows them.
+
+While a conversation runs on one of these models, the row below the message field shows the plan usage of the last
 answer at its end, beside the context and the cost, for example `5h 12% · 7d 31%`. It turns the warning colour from 80%
 of a limit, and red at a limit or when Claude Code is not signed in. Click it to see when each limit resets. A narrow
 composer leaves it out.
 
-The Settings of **Claude Code** show the same usage under the provider's name, the models, and the 5-hour and 7-day
+The Settings of **Claude Subscription** show the same usage under the provider's name, the models, and the 5-hour and 7-day
 limits with their reset times.
 
 The models are those of Pi Roam's Anthropic catalog, with pi.dev's newer catalog over it, as Pi Roam's own Anthropic
@@ -66,7 +63,7 @@ your shell's profile (for example `export PI_CLAUDE_SDK_DEBUG=/tmp/claude-sub.lo
   removes it, and reads the plan usage from Anthropic's response headers. The relay forwards everything else unchanged.
 - **Identity.** The requests identify themselves as an Agent SDK app (`pi-roam-claude-sub/<version>`).
 - **A shared Pi.** The provider uses the Claude Code login of your Pi's machine, for every session of the Pi. If you
-  share your Pi, hide **Claude Code** (Disable here) in the places where other people work.
+  share your Pi, hide **Claude Subscription** (Disable here) in the places where other people work.
 
 ## How it works
 
@@ -119,7 +116,7 @@ bun run format
 bun run check            # TypeScript, Biome, pi-roam plugin check
 bun run test             # offline tests
 bun run test:live        # the bridge with real Claude Code: about 4 small Claude Haiku requests on your plan
-bun run check:package    # the npm pack, installed as Pi Roam installs it, runs the bridge
+bun run check:package    # the committed files, installed as Pi Roam installs them, run the bridge
 ```
 
 The checks and tests need Node 26.15.1 or newer.
