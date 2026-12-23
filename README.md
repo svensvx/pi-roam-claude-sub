@@ -18,10 +18,14 @@ This is an independent project. Anthropic did not make it and does not endorse i
 
 ## Install and use
 
-1. Install the plugin: on the Plugins page, choose **Add plugin** and enter
-   `https://github.com/svensvx/pi-roam-claude-sub`. Or run
-   `pi-roam plugin install https://github.com/svensvx/pi-roam-claude-sub`. This takes a few minutes: the Agent
-   SDK brings its own Claude Code (about 340 MB).
+1. On the Plugins page of your Pi, choose **Add plugin** and enter this address:
+
+   ```text
+   https://github.com/svensvx/pi-roam-claude-sub
+   ```
+
+   Or run `pi-roam plugin install` with the address. The installation takes a few minutes: the Agent SDK brings its own
+   Claude Code (about 340 MB).
 2. The plugin adds the model provider **Claude Subscription** to Global. Every session of your Pi can use its models.
 3. Choose your model under **Session defaults** on Home, or in a session. Until you choose one, Pi takes the first model
    by name, which is a Claude Fable model. A Pro plan does not include Fable: choose Opus or Sonnet there.
@@ -47,7 +51,7 @@ your shell's profile (for example `export PI_CLAUDE_SDK_DEBUG=/tmp/claude-sub.lo
 
 | Variable | Effect |
 | --- | --- |
-| `PI_CLAUDE_SDK_ALLOW_USAGE_CREDITS=1` | Let a turn go on when Anthropic charges it to usage credits (see "Billing"). |
+| `PI_CLAUDE_SDK_ALLOW_USAGE_CREDITS=1` | Let a turn go on when Anthropic charges it to usage credits (see "Billing and privacy"). |
 | `PI_CLAUDE_SDK_RELAY=0` | No relay: Claude Code talks to Anthropic directly. The account email then stays in the model's context, and the plan usage does not show. |
 | `PI_CLAUDE_SDK_DEBUG=<file>` | Log the routes, the relay's results and the rate-limit events to this file. |
 | `PI_CLAUDE_SDK_CLAUDE_PATH=<file>` | The Claude Code executable. Default: the one that comes with the Agent SDK. |
