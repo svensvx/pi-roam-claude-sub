@@ -1,0 +1,36 @@
+# Runs the checks and the tests with the newest Claude Code: each day, at each push, and by hand. People's Pis run the
+# Claude Code that is installed there, so an update of it can break the plugin for everyone. The tests need no Claude
+# account: a stand-in answers for Anthropic. When a run fails, GitHub sends an e-mail to the person who made this file.
+name: Newest Claude Code
+
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ^26.15.1 # the oldest one that Pi Roam runs on
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install the newest Claude Code
+        run: |
+          curl -fsSL --retry 5 --retry-all-errors https://claude.ai/install.sh | bash -s latest
+          "$HOME/.local/bin/claude" --version
+      - run: bun run check
+      # The path is given, so the tests fail, and are not skipped, when Claude Code is not there.
+      - run: PI_CLAUDE_SDK_CLAUDE_PATH="$HOME/.local/bin/claude" bun run test
