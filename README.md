@@ -54,10 +54,10 @@ your shell's profile (for example `export PI_CLAUDE_SDK_DEBUG=/tmp/claude-sub.lo
 | --- | --- |
 | `PI_CLAUDE_SDK_ALLOW_USAGE_CREDITS=1` | Let a turn go on when Anthropic charges it to usage credits (see "Billing and privacy"). |
 | `PI_CLAUDE_SDK_RELAY=0` | No relay: Claude Code talks to Anthropic directly. The account email then stays in the model's context, and the plan usage does not show. |
-| `PI_CLAUDE_SDK_DEBUG=<file>` | Log the routes, the relay's results and the rate-limit events to this file. |
+| `PI_CLAUDE_SDK_DEBUG=<file>` | Log the routes, the relay's results, the rate-limit events and the lost processes to this file. |
 | `PI_CLAUDE_SDK_CLAUDE_PATH=<file>` | The Claude Code executable. Default: `claude` on the PATH, then `~/.local/bin/claude`. |
 | `PI_CLAUDE_SDK_MAX_SESSIONS=<1-16>` | The most idle Claude Code processes of a session. Default 3. |
-| `PI_CLAUDE_SDK_IDLE_MINUTES=<1-1440>` | Close a Claude Code process after this many minutes with no request. Default 20. |
+| `PI_CLAUDE_SDK_IDLE_MINUTES=<1-1440>` | Close a Claude Code process after this many minutes with no sign of life. The time that the machine sleeps does not count. Default 20. |
 
 ## Billing and privacy
 
@@ -93,6 +93,8 @@ Pi Roam worker ──IPC──▶ bridge process ──Agent SDK──▶ Claude
 - **History from another provider** goes in as a Claude Code transcript that the bridge writes. The same happens when
   Claude Code has deleted its transcript, which it does after 30 days.
 - **When the bridge goes away** (an apply, a crash), Pi Roam sends the request again to a new bridge.
+- **When Claude Code stops in the middle of an answer**, Pi Roam sends the request again, up to 3 times. A new process
+  goes on from the last complete answer and gets the tool results after it once more. The half answer is not used.
 
 ## Troubleshooting
 
@@ -105,7 +107,9 @@ Pi Roam worker ──IPC──▶ bridge process ──Agent SDK──▶ Claude
 | `Claude billing: ... usage credits` | Choose another model, or see "Billing and privacy". |
 | `installing its dependencies failed` | Install Node.js with npm on the Pi's machine, restart Pi, then add the plugin again. |
 | `connection lost: the plugin was reloaded` | Nothing: Pi sends the request again. |
-| `connection lost: the Claude Code bridge stopped` | The message shows the bridge's last error lines. Check that the plugin's packages are installed, then apply again. |
+| `connection lost: the Claude Code bridge stopped` | Nothing at first: Pi sends the request again. If the run still ends, the message shows the bridge's last error lines. Check that the plugin's packages are installed, then apply again. |
+| `connection lost: Claude Code stopped in the middle of an answer` | Nothing at first: Pi sends the request again. The message says why it stopped: an exit code, a signal, or no event for 20 minutes. If the run still ends, run `claude` in a terminal to see if it starts. |
+| `connection lost: Claude Code did not switch to ...` | Nothing: Pi sends the request again, and a new process starts with the model. |
 
 For more detail, set `PI_CLAUDE_SDK_DEBUG` and read the log, or read Pi's server log.
 
@@ -114,7 +118,7 @@ For more detail, set `PI_CLAUDE_SDK_DEBUG` and read the log, or read Pi's server
 - The model calls the tools `mcp__pi__<name>`. Pi Roam's tool descriptions are unchanged.
 - Claude Code adds a short preamble and an environment block (the machine, the folder, the date) to the prompt.
 - Each conversation in use has a Claude Code process. A session keeps at most 3 idle ones, and closes them after 20
-  minutes with no request.
+  minutes with no request. The time that the machine sleeps does not count.
 - Claude Code keeps its transcripts in `~/.claude/projects/`, by working folder.
 - Tested on macOS only. Linux and Windows are not tested yet: please open an issue when something fails there.
 

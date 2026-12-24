@@ -10,8 +10,8 @@ import type { PlanReport, PlanWindow } from "../contract.ts";
 import { AnchorRegistry } from "./anchors.ts";
 import { claudeExecutable } from "./claude.ts";
 import { resolveConfig } from "./config.ts";
-import type { FromBridge, ToBridge } from "./protocol.ts";
-import { ClaudeCodeProvider } from "./provider.ts";
+import type { AnswerEvent, FromBridge, ToBridge } from "./protocol.ts";
+import { ClaudeCodeProvider, LOST } from "./provider.ts";
 import { type Relay, startRelay } from "./relay.ts";
 
 const anchorFile = process.argv[2];
@@ -95,26 +95,39 @@ const provider = new ClaudeCodeProvider({
 /** The requests under way, by id. */
 const requests = new Map<number, AbortController>();
 
+/** The bridge ends its Claude Code processes and then itself. */
+let ending = false;
+
+/**
+ * Sends an event of request `id` to the worker. A bridge that ends keeps the losses of its own processes back: the
+ * worker fails the requests under way once this process is gone. Pi Roam sends them again then, and they get a new
+ * bridge. Any earlier, they would come back to this one.
+ */
+function report(id: number, event: AnswerEvent): void {
+	const lost =
+		event.type === "error" && event.message.stopReason === "error" && event.message.errorMessage?.startsWith(LOST);
+	if (ending && lost) return;
+	send({ type: "event", id, event });
+}
+
 process.on("message", (message: ToBridge) => {
 	if (message.type === "abort") {
 		requests.get(message.id)?.abort();
 		return;
 	}
-	if (message.type !== "request") return;
+	// A request that comes while the bridge ends fails in the worker too (see `report`).
+	if (message.type !== "request" || ending) return;
 	const { id, request } = message;
 	const controller = new AbortController();
 	requests.set(id, controller);
-	void provider
-		.request(request, (event) => send({ type: "event", id, event }), controller.signal)
-		.finally(() => requests.delete(id));
+	void provider.request(request, (event) => report(id, event), controller.signal).finally(() => requests.delete(id));
 });
 
-let ending = false;
-
 /** Ends the bridge: its Claude Code processes first, so they finish their transcripts, then the relay. */
-function end(code: number): void {
+function end(code: number, why: string): void {
 	if (ending) return;
 	ending = true;
+	log?.(`the bridge ends: ${why}, requests=${requests.size}`);
 	process.exitCode = code;
 	const closing = relay;
 	relay = undefined;
@@ -127,12 +140,12 @@ function end(code: number): void {
 	setTimeout(() => process.exit(code), 10_000).unref();
 }
 
-process.on("disconnect", () => end(0));
-process.on("SIGTERM", () => end(0));
-process.on("SIGINT", () => end(0));
+process.on("disconnect", () => end(0, "the worker is gone"));
+process.on("SIGTERM", () => end(0, "SIGTERM"));
+process.on("SIGINT", () => end(0, "SIGINT"));
 process.on("uncaughtException", (error) => {
 	process.stderr.write(`claude-sub bridge: ${error.stack ?? String(error)}\n`);
-	end(1);
+	end(1, "an uncaught exception");
 });
 process.on("unhandledRejection", (error) => {
 	process.stderr.write(`claude-sub bridge: unhandled rejection: ${String(error)}\n`);

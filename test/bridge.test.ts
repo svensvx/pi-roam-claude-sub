@@ -1,18 +1,20 @@
 // The real bridge process (`bridge/main.ts`), without Claude Code: it starts under plain Node, answers on the IPC channel,
-// refuses a conversation it can't continue, says when Claude Code is missing, and ends when the channel closes. And its
-// settings from the environment.
+// refuses a conversation it can't continue, says when Claude Code is missing, and ends when the channel closes. With a
+// stand-in for Claude Code (`fixtures/fake-claude.ts`): the ends of a process in the middle of an answer. And the
+// bridge's settings from the environment.
 
 import assert from "node:assert/strict";
 import { type ChildProcess, fork } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { resolveConfig } from "../bridge/config.ts";
 import type { AnswerEvent, ClaudeRequest, FromBridge, ToBridge } from "../bridge/protocol.ts";
 
 const MAIN = fileURLToPath(new URL("../bridge/main.ts", import.meta.url));
+const FAKE_CLAUDE = fileURLToPath(new URL("./fixtures/fake-claude.ts", import.meta.url));
 
 function start(args: string[], env: NodeJS.ProcessEnv = {}): ChildProcess {
 	return fork(MAIN, args, {
@@ -85,6 +87,81 @@ describe("bridge process", () => {
 	it("refuses to start without its anchor file", async () => {
 		const child = start([]);
 		assert.equal(await exited(child), 2);
+	});
+});
+
+describe("a Claude Code process that ends in the middle of an answer", { skip: process.platform === "win32" }, () => {
+	const hello: ClaudeRequest["messages"] = [{ role: "user", content: "Hello", timestamp: 1 }];
+
+	/** A bridge whose Claude Code takes `steps` (see `fixtures/fake-claude.ts`). */
+	function startFake(t: TestContext, steps: string[]) {
+		const temp = mkdtempSync(join(tmpdir(), "claude-sub-bridge-"));
+		const claude = join(temp, "claude");
+		const stepsFile = join(temp, "steps");
+		const log = join(temp, "debug.log");
+		writeFileSync(claude, `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`, { mode: 0o755 });
+		writeFileSync(stepsFile, steps.join("\n"));
+		const child = start([join(temp, "anchors.jsonl")], {
+			PI_CLAUDE_SDK_CLAUDE_PATH: claude,
+			PI_CLAUDE_SDK_DEBUG: log,
+			FAKE_CLAUDE_STEPS: stepsFile,
+		});
+		t.after(() => {
+			child.kill("SIGKILL");
+			rmSync(temp, { recursive: true, force: true });
+		});
+		return { child, log: () => readFileSync(log, "utf8") };
+	}
+
+	for (const [step, why] of [
+		["exit:0", "exit code 0"],
+		["exit:1", "exit code 1"],
+		["exit:143", "exit code 143"],
+		["signal:SIGKILL", "signal SIGKILL"],
+	] as const) {
+		it(`says why, in words that make Pi send the request again (${step})`, async (t) => {
+			const { child, log } = startFake(t, [step]);
+			const failed = (await ask(child, hello)).at(-1);
+			assert.ok(failed?.type === "error");
+			assert.equal(
+				failed.message.errorMessage,
+				`claude-sub: connection lost: Claude Code stopped in the middle of an answer (${why})`,
+			);
+			assert.match(log(), new RegExp(`lost session=\\S+ why=${why}\n`));
+			const again = (await ask(child, hello)).at(-1);
+			assert.equal(again?.type, "done", "the same request again gets its answer");
+			child.disconnect();
+			assert.equal(await exited(child), 0);
+		});
+	}
+
+	it("leaves the requests under way to the worker when the bridge itself is stopped", async (t) => {
+		const { child, log } = startFake(t, ["hold"]);
+		const events: AnswerEvent[] = [];
+		const answering = new Promise<void>((resolve) => {
+			child.on("message", (m: FromBridge) => {
+				if (m.type !== "event") return;
+				events.push(m.event);
+				if (m.event.type === "delta") resolve();
+			});
+		});
+		void ask(child, hello).catch(() => {});
+		await answering;
+		const gone = exited(child);
+		child.on("error", () => {}); // the second request can meet a closed channel
+		child.kill("SIGTERM");
+		while (!log().includes("the bridge ends: SIGTERM, requests=1"))
+			await new Promise((resolve) => setTimeout(resolve, 2));
+		// A request that comes now would start one more Claude Code process, which ends with the bridge.
+		void ask(child, hello).catch(() => {});
+		assert.equal(await gone, 0);
+		// The worker fails its requests when the process is gone, so the next try gets a new bridge.
+		assert.deepEqual(
+			events.map((e) => e.type),
+			["start", "block", "delta"],
+		);
+		assert.match(log(), /lost session=\S+ why=the bridge stopped\n/);
+		assert.equal(log().match(/ route=/g)?.length, 1);
 	});
 });
 

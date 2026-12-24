@@ -1,11 +1,13 @@
 // The provider core with scripted Claude Code processes: the translation of Claude Code's stream into answer events,
-// the routes (live, resume, synth, fresh), busy processes, the process pool, and the failures a person can fix.
+// the routes (live, resume, synth, fresh), busy processes, the process pool, processes that end in the middle of an
+// answer, and the failures a person can fix.
 
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { after, describe, it, type TestContext } from "node:test";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-roam/v1/worker";
 import { AnchorRegistry } from "../bridge/anchors.ts";
 import { projectDir } from "../bridge/history.ts";
@@ -14,6 +16,7 @@ import { ClaudeCodeProvider, type ProviderOptions, USAGE_CREDITS_ERROR } from ".
 import {
 	type ClaudeSession,
 	childEnv,
+	exitOf,
 	REFUSAL_MARGIN,
 	type SessionEvent,
 	type SessionSpec,
@@ -87,6 +90,15 @@ const entry = (messageId: string, uuid: string) => ({
 	session_id: "s",
 });
 
+/**
+ * The end of the process, as `LiveSession` reports it: `exit` names the exit, none for an exit with code 0, which the
+ * Agent SDK does not report. `stderr` is what Claude Code wrote before.
+ */
+const dies = (exit?: string, stderr = "") => ({ type: "dies", exit, stderr });
+
+/** The start of an answer that is not complete. */
+const cut = (id: string) => apiMessage(id, [{ text: "half an ans" }], "end_turn").slice(0, 3);
+
 // ---- A scripted Claude Code process ----------------------------------------------------------------------------------
 
 class FakeSession implements ClaudeSession {
@@ -102,7 +114,8 @@ class FakeSession implements ClaudeSession {
 	lastUsed = Date.now();
 	readonly events = new AsyncQueue<SessionEvent>();
 	readonly exited: Promise<void>;
-	readonly stderr = "";
+	stderr = "";
+	closedFor: string | undefined;
 	readonly sent: UserBlock[][] = [];
 	readonly delivered: ToolResultMessage[] = [];
 	interrupted = false;
@@ -127,7 +140,12 @@ class FakeSession implements ClaudeSession {
 
 	#reply(): void {
 		for (const e of this.#script.shift() ?? []) {
-			const m = e as { type: string; uuid?: string; message?: { id?: string } };
+			const m = e as { type: string; uuid?: string; message?: { id?: string }; exit?: string; stderr?: string };
+			if (m.type === "dies") {
+				this.stderr = m.stderr ?? "";
+				this.end(m.exit);
+				return;
+			}
 			if (m.type === "assistant" && m.message?.id && m.uuid) {
 				this.#entries.set(m.message.id, m.uuid);
 				// The entry in Claude Code's transcript, where a later request resumes.
@@ -162,7 +180,19 @@ class FakeSession implements ClaudeSession {
 		this.interrupted = true;
 	}
 
-	close(): void {
+	close(why?: string): void {
+		if (this.dead) return;
+		this.closedFor = why;
+		this.#end();
+	}
+
+	/** The process ends by itself (see `dies`). */
+	end(exit?: string): void {
+		if (exit !== undefined) this.events.push({ type: "bridge_error", error: `Claude Code process: ${exit}`, exit });
+		this.#end();
+	}
+
+	#end(): void {
 		this.dead = true;
 		this.events.close();
 		this.#markExited();
@@ -567,6 +597,8 @@ describe("busy processes", () => {
 		};
 		const failed = await h.call([user("one"), a1.msg, user("two")], undefined, "claude-opus-5-5");
 		assert.equal(failed.msg.stopReason, "error");
+		assert.match(failed.msg.errorMessage ?? "", /switch failed/);
+		assert.ok(isRetryableAssistantError(failed.msg), "a new process starts with the model");
 		assert.equal(h.created[0]!.dead, true);
 		assert.equal(h.created[0]!.busy, false);
 		const again = await h.call([user("one"), a1.msg, user("two")]);
@@ -628,7 +660,51 @@ describe("process lifetime", () => {
 		h.provider.sweep(Date.now() + 21 * 60_000);
 		const r = await pending;
 		assert.equal(r.msg.stopReason, "error");
+		assert.match(r.msg.errorMessage ?? "", /the bridge closed it after 20 minutes without an event/);
+		assert.ok(isRetryableAssistantError(r.msg));
 		assert.equal(running(h), 0);
+	});
+
+	/** A provider with one request that Claude Code does not answer, on a mocked clock. Its sweep runs. */
+	async function silent(t: TestContext) {
+		t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_800_000_000_000 });
+		const h = harness([reply("first"), [], reply("again")]);
+		await h.call([user("first")]);
+		let settled = false;
+		const pending = h.call([user("silent")]).finally(() => {
+			settled = true;
+		});
+		await pause();
+		return { h, pending, settled: () => settled };
+	}
+
+	it("keeps a request's process when the machine slept for longer than the idle time", async (t) => {
+		const { h, pending, settled } = await silent(t);
+		// A night: the machine wakes up for a moment every 23 minutes. The clock jumps, then the timer runs.
+		for (let i = 0; i < 20; i++) {
+			t.mock.timers.setTime(Date.now() + 23 * 60_000);
+			t.mock.timers.tick(60_000);
+			await pause(1);
+			if (i === 0) assert.equal(settled(), false, "the first wake");
+		}
+		// 20 minutes of time awake have passed now, all without an event.
+		t.mock.timers.tick(60_000);
+		await pause();
+		assert.equal(settled(), true, "a process that hangs still ends");
+		assert.ok(isRetryableAssistantError((await pending).msg));
+		await h.provider.shutdown();
+	});
+
+	it("ends a request whose process hangs while the machine is awake", async (t) => {
+		const { h, pending, settled } = await silent(t);
+		for (let i = 0; i < 20; i++) t.mock.timers.tick(60_000);
+		await pause();
+		assert.equal(settled(), false, "not before the idle time");
+		t.mock.timers.tick(60_000);
+		await pause();
+		assert.equal(settled(), true);
+		assert.match((await pending).msg.errorMessage ?? "", /without an event/);
+		await h.provider.shutdown();
 	});
 
 	it("closes an idle process that waits for tool results; the next request resumes it", async () => {
@@ -654,6 +730,146 @@ describe("process lifetime", () => {
 		for (let i = 0; i < 5; i++) await h.call([user(`c${i}`)]);
 		await h.provider.shutdown();
 		assert.equal(running(h), 0);
+	});
+});
+
+// ---- Processes that end in the middle of an answer ----------------------------------------------------------------------
+
+describe("a process that ends in the middle of an answer", () => {
+	const logged = () => {
+		const lines: string[] = [];
+		return { lines, log: (line: string) => void lines.push(line) };
+	};
+
+	for (const [name, exit] of [
+		["exits with code 0", undefined],
+		["exits with an error code", "exit code 1"],
+		["is killed", "signal SIGKILL"],
+	] as const) {
+		it(`that ${name}: the error says why, and Pi Roam sends the request again`, async () => {
+			const { lines, log } = logged();
+			const h = harness([[...cut("m1"), dies(exit, "one line\n")], reply("m2")], { log });
+			const history: TurnMessage[] = [user("hi")];
+			const lost = await h.call(history);
+			assert.equal(lost.msg.stopReason, "error");
+			assert.equal(
+				lost.msg.errorMessage,
+				`claude-sub: connection lost: Claude Code stopped in the middle of an answer (${exit ?? "exit code 0"})\none line`,
+			);
+			assert.ok(isRetryableAssistantError(lost.msg));
+			const line = `lost session=${h.created[0]!.sessionId} why=${exit ?? "exit code 0"}`;
+			assert.ok(lines.includes(line), lines.join("\n"));
+			// Pi Roam keeps the half answer in its history.
+			const again = await h.call([...history, lost.msg]);
+			assert.equal(text(again.msg), "m2");
+			assert.equal(h.created.length, 2);
+			assert.deepEqual(h.created[1]!.sent, [[{ type: "text", text: "hi" }]]);
+		});
+	}
+
+	for (const [route, frames] of [
+		["resume", [entry("m1", "uuid-1")]],
+		["synth", []],
+	] as const) {
+		it(`right after the tool results: the next process gets each result once (${route})`, async () => {
+			const calls = [
+				{ tool: "read", id: "toolu_1", args: { path: "a" } },
+				{ tool: "read", id: "toolu_2", args: { path: "b" } },
+			];
+			const h = harness([
+				[...apiMessage("m1", calls, "tool_use"), ...frames],
+				[dies("signal SIGKILL")],
+				[...cut("m2"), dies("exit code 1")],
+				reply("m3"),
+			]);
+			const history: TurnMessage[] = [user("read a and b")];
+			history.push((await h.call(history)).msg, toolResult("toolu_1", "A"), toolResult("toolu_2", "B"));
+			const first = await h.call(history);
+			assert.equal(first.route, "live");
+			assert.equal(h.created[0]!.delivered.length, 2);
+			assert.ok(isRetryableAssistantError(first.msg));
+			history.push(first.msg);
+			// The next process ends too.
+			const second = await h.call(history);
+			assert.equal(second.route, route);
+			assert.ok(isRetryableAssistantError(second.msg));
+			history.push(second.msg);
+			const third = await h.call(history);
+			assert.equal(third.route, route);
+			assert.equal(text(third.msg), "m3");
+			for (const s of h.created.slice(1)) {
+				assert.equal(s.delivered.length, 0);
+				assert.deepEqual(
+					s.sent.map((blocks) => blocks.map((b) => (b.type === "tool_result" ? b.tool_use_id : b.type))),
+					[["toolu_1", "toolu_2"]],
+				);
+				if (route === "resume")
+					assert.deepEqual(s.spec.resume, { sessionId: h.created[0]!.sessionId, at: "uuid-1", fork: true });
+			}
+		});
+	}
+
+	it("says so when the bridge stops", async () => {
+		const h = harness([cut("m1")]);
+		const pending = h.call([user("hi")]);
+		await pause();
+		await h.provider.shutdown();
+		const { msg } = await pending;
+		assert.match(msg.errorMessage ?? "", /connection lost: .*\(the bridge stopped\)$/);
+		assert.ok(isRetryableAssistantError(msg));
+	});
+
+	it("keeps the abort of a person, also when the process ends at the same time", async () => {
+		for (const ending of [dies(), dies("exit code 143")]) {
+			const h = harness([cut("m1")]);
+			const ac = new AbortController();
+			const pending = h.call([user("hi")], ac.signal);
+			await pause();
+			// The process ends first, and the abort comes before the provider reads that.
+			h.created[0]!.end(ending.exit);
+			ac.abort();
+			const { msg } = await pending;
+			assert.equal(msg.stopReason, "aborted");
+			assert.equal(h.created[0]!.dead, true);
+		}
+	});
+
+	it("does not send a failure again that another try does not change", async () => {
+		const failure = (error: string) => ({ ...entry("m1", "u"), error });
+		const limit = {
+			type: "rate_limit_event",
+			rate_limit_info: { status: "rejected", rateLimitType: "five_hour", resetsAt: 1_900_000_000 },
+		};
+		const cases: [object[], RegExp][] = [
+			[[dies("exit code 1", "Not logged in · Please run /login")], /^Claude Code is not signed in/],
+			[[...cut("m1"), failure("authentication_failed"), dies("exit code 1")], /^Claude Code is not signed in/],
+			[[...cut("m1"), failure("billing_error"), dies("exit code 1")], /^Claude billing error/],
+			[[...cut("m1"), limit, dies()], /^Claude plan usage limit reached \(quota exceeded\)/],
+			[[...cut("m1"), failure("model_not_found"), dies("exit code 1")], /exit code 1/],
+			[
+				[{ type: "bridge_error", error: "Claude Code native binary not found at /claude." }, dies()],
+				/^Claude Code native binary not found/,
+			],
+		];
+		for (const [events, expected] of cases) {
+			const { msg } = await harness([events]).call([user("hi")]);
+			assert.equal(msg.stopReason, "error");
+			assert.match(msg.errorMessage ?? "", expected);
+			assert.equal(isRetryableAssistantError(msg), false, msg.errorMessage);
+		}
+	});
+
+	it("reads from the Agent SDK's error how the process ended", () => {
+		assert.equal(exitOf("Claude Code process exited with code 143. stderr: x"), "exit code 143");
+		assert.equal(exitOf("Claude Code process terminated by signal SIGKILL"), "signal SIGKILL");
+		for (const other of [
+			"Claude Code native binary not found at /claude.",
+			"Failed to spawn Claude Code process: spawn EACCES",
+			"Claude Code process ended by the SDK, which refused the session.",
+			// A Claude Code that is too old for the Agent SDK ends like this each time.
+			"Claude Code process exited with code 1. stderr: error: unknown option '--await-initialize'",
+		])
+			assert.equal(exitOf(other), undefined, other);
 	});
 });
 
@@ -769,7 +985,7 @@ describe("usage credits and limits", () => {
 		const a = await h.call([user("hello")]);
 		assert.equal(a.msg.stopReason, "error");
 		assert.equal(a.msg.errorMessage, USAGE_CREDITS_ERROR);
-		assert.match(USAGE_CREDITS_ERROR, /billing/, "Pi Roam does not retry an error that names billing");
+		assert.equal(isRetryableAssistantError(a.msg), false);
 		assert.equal(h.created[0]!.interrupted, true);
 		assert.equal(h.created[0]!.dead, true);
 		const b = await h.call([user("hello")]);
@@ -817,6 +1033,7 @@ describe("usage credits and limits", () => {
 		const a = await h.call([user("hello")]);
 		assert.equal(a.msg.stopReason, "error");
 		assert.match(a.msg.errorMessage ?? "", /quota exceeded/);
+		assert.equal(isRetryableAssistantError(a.msg), false);
 		assert.match(a.msg.errorMessage ?? "", /5-hour limit reached/);
 	});
 });
@@ -838,6 +1055,7 @@ describe("login", () => {
 		const a = await h.call([user("hello")]);
 		assert.equal(a.msg.stopReason, "error");
 		assert.match(a.msg.errorMessage ?? "", /not signed in.*`claude`.*`\/login`/);
+		assert.equal(isRetryableAssistantError(a.msg), false);
 		assert.deepEqual(h.signedIn, [false]);
 	});
 });
