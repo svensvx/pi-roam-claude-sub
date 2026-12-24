@@ -1,6 +1,6 @@
 // The bridge's settings, from the environment Pi Roam's server starts with (the login shell's: set them in
 // `~/.zprofile` or the like, then restart Pi). All of them are optional.
-// - PI_CLAUDE_SDK_CLAUDE_PATH: the Claude Code executable (default: the one the Agent SDK brings).
+// - PI_CLAUDE_SDK_CLAUDE_PATH: the Claude Code executable (default: the installed one, `claude.ts`).
 // - PI_CLAUDE_SDK_MAX_SESSIONS: the most idle Claude Code processes per session (1 to 16, default 3).
 // - PI_CLAUDE_SDK_IDLE_MINUTES: close a process idle for this long (1 to 1440, default 20).
 // - PI_CLAUDE_SDK_RELAY=0: no reminder relay. Claude Code talks to Anthropic directly, the account email stays in the

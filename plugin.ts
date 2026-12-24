@@ -7,4 +7,4 @@ import { plugin } from "@earendil-works/pi-roam/v1";
 export const claudeSubPlugin = plugin("svx.claude-sub");
 
 /** The plugin's version, as `package.json` and `plugin.json` have it (`test/imports.test.ts` keeps them equal). */
-export const PLUGIN_VERSION = "0.1.0";
+export const PLUGIN_VERSION = "0.2.0";

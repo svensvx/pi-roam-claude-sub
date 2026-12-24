@@ -35,6 +35,7 @@ describe("imports", () => {
 			"transcript",
 			"history",
 			"anchors",
+			"claude",
 			"relay",
 			"config",
 			"util",

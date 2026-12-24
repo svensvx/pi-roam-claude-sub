@@ -39,8 +39,8 @@ export interface SessionSpec {
 	 * session of it and leaves the old transcript as it is.
 	 */
 	readonly resume?: { readonly sessionId: string; readonly at: string; readonly fork: boolean };
-	/** The Claude Code executable; none: the one the Agent SDK brings. */
-	readonly executable?: string;
+	/** The Claude Code executable. */
+	readonly executable: string;
 	/** The reminder relay's URL for `ANTHROPIC_BASE_URL`; none: Claude Code talks to Anthropic directly. */
 	readonly baseUrl?: string;
 	/** The app name the Agent SDK reports (`name/version`). */
@@ -125,7 +125,7 @@ export function childEnv(
 		CLAUDE_CODE_TOTAL_TOKENS_REMINDER: "off",
 		...(spec.noCache ? { DISABLE_PROMPT_CACHING: "1" } : {}),
 		CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(spec.maxOutputTokens),
-		// Without this, Claude Code uses its own table: a model newer than the pinned version got 200,000 tokens there.
+		// Without this, Claude Code uses its own table: a model that it does not know yet got 200,000 tokens there.
 		CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(spec.contextWindow + REFUSAL_MARGIN),
 	};
 }
@@ -207,7 +207,7 @@ export class LiveSession implements ClaudeSession {
 				title: "Pi Roam",
 				...sdkThinking(spec.thinking),
 				...this.#start(spec.resume),
-				...(spec.executable ? { pathToClaudeCodeExecutable: spec.executable } : {}),
+				pathToClaudeCodeExecutable: spec.executable,
 				env: childEnv(process.env, spec),
 				stderr: (data) => {
 					this.#stderr = (this.#stderr + data).slice(-2000);

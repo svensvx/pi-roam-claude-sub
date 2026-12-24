@@ -1,7 +1,7 @@
 {
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "svx.claude-sub",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"title": "Claude Subscription",
 	"description": "Claude models on your Claude Pro or Max subscription, through the Claude Agent SDK and the Claude Code login of the Pi's machine."
 }

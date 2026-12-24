@@ -1,6 +1,6 @@
 {
 	"name": "pi-roam-claude-sub",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "Claude models in Pi Roam on your Claude Pro or Max subscription, through the Claude Agent SDK and your Claude Code login.",
 	"keywords": [
 		"pi-roam",
@@ -34,6 +34,7 @@
 		"web.tsx",
 		"web.module.css",
 		"bridge/",
+		"no-claude-code/",
 		"README.md",
 		"CHANGELOG.md",
 		"LICENSE"
@@ -47,6 +48,16 @@
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-roam": "^1.10.0"
+	},
+	"overrides": {
+		"@anthropic-ai/claude-agent-sdk-darwin-arm64": "file:./no-claude-code",
+		"@anthropic-ai/claude-agent-sdk-darwin-x64": "file:./no-claude-code",
+		"@anthropic-ai/claude-agent-sdk-linux-arm64": "file:./no-claude-code",
+		"@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "file:./no-claude-code",
+		"@anthropic-ai/claude-agent-sdk-linux-x64": "file:./no-claude-code",
+		"@anthropic-ai/claude-agent-sdk-linux-x64-musl": "file:./no-claude-code",
+		"@anthropic-ai/claude-agent-sdk-win32-arm64": "file:./no-claude-code",
+		"@anthropic-ai/claude-agent-sdk-win32-x64": "file:./no-claude-code"
 	},
 	"devDependencies": {
 		"@earendil-works/pi-roam": "1.11.0",

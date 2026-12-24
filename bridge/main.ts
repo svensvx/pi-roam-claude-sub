@@ -1,5 +1,5 @@
 // The bridge process: it runs the Claude Agent SDK for one session's worker. Pi Roam bundles each facet of a plugin,
-// and the Agent SDK can't be bundled: it reads its own files and starts the Claude Code executable from its package.
+// and the Agent SDK can't be bundled: it reads its own files on disk.
 // So the worker forks this ordinary Node process from the plugin's folder (`client.ts`), with the plugin's installed
 // packages, and talks to it on Node's IPC channel (`protocol.ts`). The process ends when the channel closes.
 //
@@ -8,6 +8,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import type { PlanReport, PlanWindow } from "../contract.ts";
 import { AnchorRegistry } from "./anchors.ts";
+import { claudeExecutable } from "./claude.ts";
 import { resolveConfig } from "./config.ts";
 import type { FromBridge, ToBridge } from "./protocol.ts";
 import { ClaudeCodeProvider } from "./provider.ts";
@@ -78,7 +79,11 @@ const relayUrl = !config.relay
 const provider = new ClaudeCodeProvider({
 	anchors: new AnchorRegistry(anchorFile),
 	clientApp: `${pkg.name}/${pkg.version}`,
-	...(config.executable ? { executable: config.executable } : {}),
+	executable: claudeExecutable({
+		env: process.env,
+		...(config.executable ? { chosen: config.executable } : {}),
+		...(log ? { log } : {}),
+	}),
 	...(config.maxSessions ? { maxSessions: config.maxSessions } : {}),
 	...(config.idleMinutes ? { idleMs: config.idleMinutes * 60_000 } : {}),
 	...(relayUrl ? { relayUrl } : {}),

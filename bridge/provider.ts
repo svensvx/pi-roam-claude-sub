@@ -28,8 +28,8 @@ export interface ProviderOptions {
 	readonly anchors: AnchorRegistry;
 	/** The app name the Agent SDK reports (`name/version`). */
 	readonly clientApp: string;
-	/** The Claude Code executable; none: the one the Agent SDK brings. */
-	readonly executable?: string;
+	/** Finds the Claude Code executable for a new process. It throws when there is none to use. */
+	readonly executable: () => Promise<string>;
 	/** The most idle Claude Code processes kept. Default 3. */
 	readonly maxSessions?: number;
 	/** A process with no event for this long closes. Default 20 minutes. */
@@ -44,6 +44,9 @@ export interface ProviderOptions {
 	/** Makes a Claude Code process. The tests give a scripted one. */
 	readonly createSession?: (spec: SessionSpec, chain: string, count: number) => ClaudeSession;
 }
+
+/** What a request needs of its Claude Code process, a running one or a new one. */
+type Wanted = Omit<SessionSpec, "executable" | "resume">;
 
 /** How a request found its Claude Code process (for the tests and the debug log). */
 export type Route = "live" | "resume" | "synth" | "fresh";
@@ -95,7 +98,7 @@ export class ClaudeCodeProvider {
 				return;
 			}
 			const baseUrl = await this.#options.relayUrl?.();
-			const spec: SessionSpec = {
+			const spec: Wanted = {
 				folder: request.folder,
 				model: request.model,
 				systemPrompt: t.systemPrompt,
@@ -107,7 +110,6 @@ export class ClaudeCodeProvider {
 				contextWindow: request.contextWindow,
 				noCache: request.noCache,
 				clientApp: this.#options.clientApp,
-				...(this.#options.executable ? { executable: this.#options.executable } : {}),
 				...(baseUrl ? { baseUrl } : {}),
 			};
 			const attached = await this.#attach(t, spec);
@@ -199,7 +201,7 @@ export class ClaudeCodeProvider {
 	}
 
 	/** The Claude Code process for conversation `t` (see the file's head), marked busy. */
-	async #attach(t: Transcript, spec: SessionSpec): Promise<{ session: ClaudeSession; prefix: number; route: Route }> {
+	async #attach(t: Transcript, spec: Wanted): Promise<{ session: ClaudeSession; prefix: number; route: Route }> {
 		const live = this.#liveFor(t, spec);
 		if (live !== undefined) {
 			live.busy = true; // before any await, so that a second request cannot take it too
@@ -217,6 +219,7 @@ export class ClaudeCodeProvider {
 			return { session: live, prefix: live.count, route: "live" };
 		}
 
+		const executable = await this.#options.executable();
 		let resume: SessionSpec["resume"];
 		let prefix = 0;
 		let route: Route = "fresh";
@@ -235,7 +238,7 @@ export class ClaudeCodeProvider {
 			}
 		}
 		const create = this.#options.createSession ?? ((s, chain, count) => new LiveSession(s, chain, count));
-		const session = create(resume === undefined ? spec : { ...spec, resume }, t.chain[prefix]!, prefix);
+		const session = create({ ...spec, executable, ...(resume ? { resume } : {}) }, t.chain[prefix]!, prefix);
 		session.busy = true;
 		this.#active.add(session);
 		this.#sessions.push(session);
@@ -259,7 +262,7 @@ export class ClaudeCodeProvider {
 	}
 
 	/** A running process that can continue conversation `t`: it consumed a prefix of it, with the same settings. */
-	#liveFor(t: Transcript, spec: SessionSpec): ClaudeSession | undefined {
+	#liveFor(t: Transcript, spec: Wanted): ClaudeSession | undefined {
 		const n = t.messages.length;
 		for (const s of this.#sessions) {
 			// The process must have consumed a strict prefix: the new messages are what it gets now.

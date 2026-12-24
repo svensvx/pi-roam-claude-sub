@@ -1,3 +1,14 @@
+## [0.2.0]
+
+### Changed
+
+- The plugin uses the Claude Code that is installed on the Pi's machine. It no longer downloads a copy of its own: an
+  installation needs 32 MB instead of 369 MB. A new Claude model works as soon as your Claude Code supports it.
+
+### Added
+
+- An error that says what to do when Claude Code is missing, or older than 2.1.304.
+
 ## [0.1.0]
 
 ### Added

@@ -1,7 +1,8 @@
-// The provider with the real Claude Code of the Agent SDK and a stand-in for Anthropic. Claude Code gets a made-up login
-// in a temporary configuration folder, so this needs no account and no network, and uses nothing on a plan. It checks
-// what an update of the Agent SDK can change: what a new process sends of a conversation, what a closed one still sends,
-// how large a request may get, and the text of the reminder that the relay removes.
+// The provider with the installed Claude Code (or the one that PI_CLAUDE_SDK_CLAUDE_PATH names) and a stand-in for
+// Anthropic. Claude Code gets a made-up login in a temporary configuration folder, so this needs no account and no
+// network, and uses nothing on a plan. It checks what an update of Claude Code can change: what a new process sends of a
+// conversation, what a closed one still sends, how large a request may get, and the text of the reminder that the relay
+// removes.
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -12,10 +13,15 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { AssistantMessage, ToolCall, ToolResultMessage } from "@earendil-works/pi-roam/v1/worker";
 import { AnchorRegistry } from "../bridge/anchors.ts";
+import { claudeExecutable, findClaude } from "../bridge/claude.ts";
+import { resolveConfig } from "../bridge/config.ts";
 import { projectDir } from "../bridge/history.ts";
 import type { TurnMessage } from "../bridge/protocol.ts";
 import { ClaudeCodeProvider } from "../bridge/provider.ts";
 import { type Relay, startRelay } from "../bridge/relay.ts";
+
+const { executable: chosen } = resolveConfig(process.env);
+const skip = chosen === undefined && findClaude(process.env) === undefined && "Claude Code is not installed";
 
 const EMAIL = "person@example.com";
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
@@ -122,6 +128,7 @@ function start(model: ModelId, name = "folder") {
 	const provider = new ClaudeCodeProvider({
 		anchors: new AnchorRegistry(join(root, "anchors.jsonl")),
 		clientApp: "test/0",
+		executable: claudeExecutable({ env: process.env, ...(chosen ? { chosen } : {}) }),
 		relayUrl: async () => relay.url,
 	});
 	providers.push(provider);
@@ -213,7 +220,7 @@ const assertContinues = (next: readonly Sent[], earlier: readonly Sent[]) =>
 	assert.deepEqual(plain(next).slice(0, earlier.length), plain(earlier));
 
 for (const model of Object.keys(MODELS) as ModelId[]) {
-	describe(`Claude Code with ${model}`, () => {
+	describe(`Claude Code with ${model}`, { skip }, () => {
 		it("gives a new process the results of open tool calls, after the same conversation", async () => {
 			const { provider, ask } = start(model);
 			script.push({ calls: 1 }, { calls: 2 });
@@ -314,7 +321,7 @@ for (const model of Object.keys(MODELS) as ModelId[]) {
 	});
 }
 
-describe("Claude Code", () => {
+describe("Claude Code", { skip }, () => {
 	it("finds its transcripts in a folder with a long name, and in one with accents", async () => {
 		const long = Array.from({ length: 5 }, () => "a-folder-with-a-long-name-for-this-test-only").join("/");
 		for (const name of [long, "\u00dcbung", "U\u0308bung"]) {

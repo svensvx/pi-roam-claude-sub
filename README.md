@@ -12,7 +12,8 @@ This is an independent project. Anthropic did not make it and does not endorse i
 ## Requirements
 
 - Pi Roam 1.10 or newer.
-- Claude Code signed in on the machine that runs your Pi: run `claude` in a terminal, then `/login`.
+- [Claude Code](https://code.claude.com/docs/en/setup) 2.1.304 or newer, signed in, on the machine that runs your Pi: run
+  `claude` in a terminal, then `/login`.
 - A Claude Pro or Max plan. Anthropic's terms for your plan apply to its use through the Agent SDK.
 - Git, and [Node.js](https://nodejs.org) with npm, on the same machine: Pi installs the plugin with them.
 
@@ -24,13 +25,13 @@ This is an independent project. Anthropic did not make it and does not endorse i
    https://github.com/svensvx/pi-roam-claude-sub
    ```
 
-   Or run `pi-roam plugin install` with the address. The installation takes a few minutes: the Agent SDK brings its own
-   Claude Code (about 340 MB).
+   Or run `pi-roam plugin install` with the address.
 2. The plugin adds the model provider **Claude Subscription** to Global. Every session of your Pi can use its models.
 3. Choose your model under **Session defaults** on Home, or in a session. Until you choose one, Pi takes the first model
    by name, which is a Claude Fable model. A Pro plan does not include Fable: choose Opus or Sonnet there.
 
-Pi checks for updates once a day, and the Plugins page shows them.
+Pi checks for updates once a day, and the Plugins page shows them. The plugin uses your installed Claude Code and never
+updates it. When a new Claude model does not work, run `claude update`.
 
 While a conversation runs on one of these models, the row below the message field shows the plan usage of the last
 answer at its end, beside the context and the cost, for example `5h 12% · 7d 31%`. It turns the warning colour from 80%
@@ -54,7 +55,7 @@ your shell's profile (for example `export PI_CLAUDE_SDK_DEBUG=/tmp/claude-sub.lo
 | `PI_CLAUDE_SDK_ALLOW_USAGE_CREDITS=1` | Let a turn go on when Anthropic charges it to usage credits (see "Billing and privacy"). |
 | `PI_CLAUDE_SDK_RELAY=0` | No relay: Claude Code talks to Anthropic directly. The account email then stays in the model's context, and the plan usage does not show. |
 | `PI_CLAUDE_SDK_DEBUG=<file>` | Log the routes, the relay's results and the rate-limit events to this file. |
-| `PI_CLAUDE_SDK_CLAUDE_PATH=<file>` | The Claude Code executable. Default: the one that comes with the Agent SDK. |
+| `PI_CLAUDE_SDK_CLAUDE_PATH=<file>` | The Claude Code executable. Default: `claude` on the PATH, then `~/.local/bin/claude`. |
 | `PI_CLAUDE_SDK_MAX_SESSIONS=<1-16>` | The most idle Claude Code processes of a session. Default 3. |
 | `PI_CLAUDE_SDK_IDLE_MINUTES=<1-1440>` | Close a Claude Code process after this many minutes with no request. Default 20. |
 
@@ -81,7 +82,9 @@ Pi Roam worker ──IPC──▶ bridge process ──Agent SDK──▶ Claude
 - **The worker** turns each Pi Roam request into a plain request: the system prompt, the tools, the messages, and how
   the model thinks. Later changes of the system prompt go in their place as reminders, so the cached prefix stays.
 - **The bridge** is an ordinary Node process in the plugin's folder. Pi Roam bundles the plugin's facets, and the Agent
-  SDK can't be bundled: it reads its own files and starts the Claude Code executable from its package.
+  SDK can't be bundled: it reads its own files on disk.
+- **Claude Code** is the one that you installed. The Agent SDK normally brings its own copy (340 MB): `package.json`
+  replaces it with the empty package `no-claude-code/`.
 - **One Claude Code process per conversation.** The process gets Pi Roam's system prompt and Pi Roam's tools as the
   tools of an in-process MCP server. A tool call waits in the MCP server until Pi Roam sends the tool result with the
   next request; then the same API conversation goes on, with a warm prompt cache.
@@ -96,6 +99,8 @@ Pi Roam worker ──IPC──▶ bridge process ──Agent SDK──▶ Claude
 | Error | What to do |
 | --- | --- |
 | `Claude Code is not signed in on this machine` | Run `claude` in a terminal on the Pi's machine, then `/login`. |
+| `Claude Code is not installed on this machine` | Install it and sign in. If it is installed, set `PI_CLAUDE_SDK_CLAUDE_PATH` to its file. |
+| `Claude Code ... is too old` | Run `claude update`, or update it with the package manager that installed it. |
 | `Claude plan usage limit reached (quota exceeded)` | Wait until the reset time in the message, or use another model. |
 | `Claude billing: ... usage credits` | Choose another model, or see "Billing and privacy". |
 | `installing its dependencies failed` | Install Node.js with npm on the Pi's machine, restart Pi, then add the plugin again. |
@@ -119,8 +124,8 @@ For more detail, set `PI_CLAUDE_SDK_DEBUG` and read the log, or read Pi's server
 bun install --ignore-scripts
 bun run format
 bun run check            # TypeScript, Biome, pi-roam plugin check
-bun run test             # offline tests
-bun run test:live        # the bridge with real Claude Code: about 4 small Claude Haiku requests on your plan
+bun run test             # offline tests, some with your installed Claude Code: they use no account and no plan
+bun run test:live        # the bridge with your login: about 4 small Claude Haiku requests on your plan
 bun run check:package    # the committed files, installed as Pi Roam installs them, run the bridge
 ```
 

@@ -1,0 +1,6 @@
+{
+	"name": "no-claude-code",
+	"version": "0.0.0",
+	"private": true,
+	"description": "Empty. It replaces the copy of Claude Code (340 MB) that the Agent SDK brings for each system: the plugin uses the installed Claude Code."
+}

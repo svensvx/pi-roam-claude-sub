@@ -2,7 +2,7 @@
 // the routes (live, resume, synth, fresh), busy processes, the process pool, and the failures a person can fix.
 
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -180,6 +180,7 @@ function harness(
 	const provider = new ClaudeCodeProvider({
 		anchors,
 		clientApp: "test/0",
+		executable: async () => "claude",
 		onSignedIn: (value) => signedIn.push(value),
 		...options,
 		createSession: (spec, chain, count) => {
@@ -720,6 +721,19 @@ describe("relay", () => {
 		const h = harness([reply("m1")], { relayUrl: async () => "http://127.0.0.1:9/r" });
 		await h.call([user("hello")]);
 		assert.equal(h.created[0]!.spec.baseUrl, "http://127.0.0.1:9/r");
+	});
+
+	it("fails the turn when there is no Claude Code to use, and writes no transcript", async () => {
+		const executable = async () => {
+			throw new Error("no Claude Code here");
+		};
+		const h = harness([], { executable });
+		const history = [user("one"), foreign([{ type: "text", text: "two" }], "stop"), user("three")];
+		const { msg } = await h.call(history);
+		assert.equal(msg.stopReason, "error");
+		assert.equal(msg.errorMessage, "no Claude Code here");
+		assert.equal(h.created.length, 0);
+		assert.ok(!existsSync(projectDir(h.folder)));
 	});
 
 	it("fails the turn when the relay can't start", async () => {

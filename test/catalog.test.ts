@@ -147,7 +147,7 @@ describe("LiveCatalog", () => {
 			request.url ?? "",
 			/^\/api\/models\/providers\/anthropic\?types=chat%2Cimage%2Cclassifier&pi-version=/,
 		);
-		assert.match(request.headers["user-agent"] ?? "", /^pi\/\d+\.\d+\.\d+ \(.*\) pi-roam-claude-sub\/0\.1\.0$/);
+		assert.match(request.headers["user-agent"] ?? "", /^pi\/\d+\.\d+\.\d+ \(.*\) pi-roam-claude-sub\/\d+\.\d+\.\d+$/);
 
 		// A new start reads the saved catalog: the new model is there before any check.
 		const second = live(server.origin, file);
