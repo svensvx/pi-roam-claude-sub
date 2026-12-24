@@ -48,7 +48,14 @@ export interface SessionSpec {
 }
 
 /** What a session's reader gets: Claude Code's messages, or the error that ended the process. */
-export type SessionEvent = SDKMessage | { readonly type: "bridge_error"; readonly error: string };
+export type SessionEvent =
+	| SDKMessage
+	| {
+			readonly type: "bridge_error";
+			readonly error: string;
+			/** How the process ended, when that is the error ("exit code 1", "signal SIGKILL"). */
+			readonly exit?: string;
+	  };
 
 /** What the provider needs of a Claude Code process. `LiveSession` is the real one; the tests use a scripted one. */
 export interface ClaudeSession {
@@ -73,13 +80,16 @@ export interface ClaudeSession {
 	readonly exited: Promise<void>;
 	/** The end of Claude Code's error output, for error messages. */
 	readonly stderr: string;
+	/** Why the bridge closed the process, when a request may still read it; none when it ended by itself. */
+	readonly closedFor: string | undefined;
 	send(content: UserBlock[], priority?: "next"): void;
 	deliver(result: ToolResultMessage): void;
 	/** The transcript entry streamed with API message `messageId`. Waits a moment for its last frame. */
 	entryUuid(messageId: string): Promise<string | undefined>;
 	setModel(model: string): Promise<void>;
 	interrupt(): Promise<void>;
-	close(): void;
+	/** Ends the process. `why` is for the error of a request that still reads it. */
+	close(why?: string): void;
 }
 
 /**
@@ -172,6 +182,7 @@ export class LiveSession implements ClaudeSession {
 	/** Claude Code works on a turn, or waits within one for tool results. */
 	#inTurn = false;
 	#stderr = "";
+	#closedFor: string | undefined;
 	#markExited!: () => void;
 
 	constructor(spec: SessionSpec, chain: string, count: number) {
@@ -219,6 +230,10 @@ export class LiveSession implements ClaudeSession {
 
 	get stderr(): string {
 		return this.#stderr;
+	}
+
+	get closedFor(): string | undefined {
+		return this.#closedFor;
 	}
 
 	/**
@@ -279,7 +294,12 @@ export class LiveSession implements ClaudeSession {
 				this.events.push(m);
 			}
 		} catch (error) {
-			this.events.push({ type: "bridge_error", error: errorText(error, this.#stderr) });
+			const exit = exitOf(errorText(error));
+			this.events.push({
+				type: "bridge_error",
+				error: errorText(error, this.#stderr),
+				...(exit === undefined ? {} : { exit }),
+			});
 		} finally {
 			this.dead = true;
 			for (const messageId of [...this.#entryWaiters.keys()]) this.#settleEntry(messageId, undefined);
@@ -362,9 +382,10 @@ export class LiveSession implements ClaudeSession {
 		}
 	}
 
-	close(): void {
+	close(why?: string): void {
 		if (this.dead) return;
 		this.dead = true;
+		this.#closedFor = why;
 		// The end of the input alone does not end a turn: Claude Code would report the open tool calls as failed to
 		// Claude, in one more request on the plan.
 		if (this.#inTurn) void this.interrupt();
@@ -375,6 +396,18 @@ export class LiveSession implements ClaudeSession {
 			// The process ended already.
 		}
 	}
+}
+
+/**
+ * How the process ended, from the Agent SDK's error for it; none for an error that is no end of a running process (a
+ * file that does not start). An exit with code 0 is no error for the SDK: its messages just end.
+ */
+export function exitOf(error: string): string | undefined {
+	// A Claude Code that is too old for the SDK's options ends the same way each time.
+	if (error.includes("unknown option")) return undefined;
+	const end = /Claude Code process (?:exited with code (\d+)|terminated by signal (\w+))/.exec(error);
+	if (end === null) return undefined;
+	return end[1] !== undefined ? `exit code ${end[1]}` : `signal ${end[2]}`;
 }
 
 /** The text of `error`, with the last lines of Claude Code's error output. */

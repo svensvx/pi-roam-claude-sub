@@ -1,10 +1,11 @@
 // The provider with the installed Claude Code (or the one that PI_CLAUDE_SDK_CLAUDE_PATH names) and a stand-in for
 // Anthropic. Claude Code gets a made-up login in a temporary configuration folder, so this needs no account and no
 // network, and uses nothing on a plan. It checks what an update of Claude Code can change: what a new process sends of a
-// conversation, what a closed one still sends, how large a request may get, and the text of the reminder that the relay
-// removes.
+// conversation, what a closed one still sends, how its end in the middle of an answer looks, how large a request may
+// get, and the text of the reminder that the relay removes.
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -17,7 +18,7 @@ import { claudeExecutable, findClaude } from "../bridge/claude.ts";
 import { resolveConfig } from "../bridge/config.ts";
 import { projectDir } from "../bridge/history.ts";
 import type { TurnMessage } from "../bridge/protocol.ts";
-import { ClaudeCodeProvider } from "../bridge/provider.ts";
+import { ClaudeCodeProvider, type Route } from "../bridge/provider.ts";
 import { type Relay, startRelay } from "../bridge/relay.ts";
 
 const { executable: chosen } = resolveConfig(process.env);
@@ -57,8 +58,11 @@ type Sent = { readonly role: string; readonly content: unknown };
 
 /** The messages of each request, as Anthropic gets them. */
 const requests: Sent[][] = [];
-/** The next answers: their tool calls, and the size of the request that they report. Then: "OK", and 1 token. */
-const script: { readonly calls?: number; readonly tokens?: number }[] = [];
+/**
+ * The next answers: their tool calls, the size of the request that they report, and whether they stop after their first
+ * text. Then: "OK", and 1 token.
+ */
+const script: { readonly calls?: number; readonly tokens?: number; readonly hold?: boolean }[] = [];
 const log: string[] = [];
 let toolCalls = 0;
 let relay: Relay;
@@ -73,7 +77,7 @@ const server = http.createServer((req, res) => {
 		}
 		const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { model: string; messages: Sent[] };
 		requests.push(body.messages);
-		const { calls = 0, tokens = 1 } = script.shift() ?? {};
+		const { calls = 0, tokens = 1, hold = false } = script.shift() ?? {};
 		const usage = { input_tokens: tokens, output_tokens: 1 };
 		const id = `msg_${requests.length}`;
 		const send = (type: string, data: object) =>
@@ -87,6 +91,11 @@ const server = http.createServer((req, res) => {
 		send("message_start", {
 			message: { id, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, usage },
 		});
+		if (hold) {
+			send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+			send("content_block_delta", { index: 0, delta: { type: "text_delta", text: "half" } });
+			return;
+		}
 		if (calls === 0) block(0, { type: "text", text: "" }, { type: "text_delta", text: "OK" });
 		for (let i = 0; i < calls; i++) {
 			const call = { type: "tool_use", id: `toolu_${++toolCalls}`, name: "mcp__pi__look", input: {} };
@@ -133,6 +142,12 @@ function start(model: ModelId, name = "folder") {
 	});
 	providers.push(provider);
 	const ask = async (messages: TurnMessage[], tool = "Looks."): Promise<AssistantMessage> => {
+		const answer = await tryAsk(messages, tool);
+		assert.notEqual(answer.stopReason, "error", answer.errorMessage);
+		return answer;
+	};
+	/** As `ask`, for an answer that may be an error. `onText` runs at the first piece of the answer. */
+	const tryAsk = async (messages: TurnMessage[], tool = "Looks.", onText?: () => void): Promise<AssistantMessage> => {
 		let answer: AssistantMessage | undefined;
 		const parameters = { type: "object", properties: { at: { type: "string" } } };
 		const request = {
@@ -147,13 +162,13 @@ function start(model: ModelId, name = "folder") {
 			folder,
 		};
 		await provider.request(request, (event) => {
+			if (event.type === "delta") onText?.();
 			if (event.type === "done" || event.type === "error") answer = event.message;
 		});
 		assert.ok(answer !== undefined);
-		assert.notEqual(answer.stopReason, "error", answer.errorMessage);
 		return answer;
 	};
-	return { provider, folder, ask };
+	return { provider, folder, ask, tryAsk };
 }
 
 const text = (value: string) => ({ type: "text" as const, text: value });
@@ -321,7 +336,62 @@ for (const model of Object.keys(MODELS) as ModelId[]) {
 	});
 }
 
+/** The Claude Code processes that this test process started. */
+function ownProcesses(): number[] {
+	return execFileSync("ps", ["-A", "-o", "pid=,ppid=,args="], { encoding: "utf8" })
+		.split("\n")
+		.map((line) => /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line))
+		.filter((m) => m !== null && Number(m[2]) === process.pid && m[3]!.includes("stream-json"))
+		.map((m) => Number(m![1]));
+}
+
 describe("Claude Code", { skip }, () => {
+	const signal = (name: NodeJS.Signals) => () => {
+		const pids = ownProcesses();
+		assert.equal(pids.length, 1, "the one process of this conversation");
+		process.kill(pids[0]!, name);
+	};
+	const ends: [string, RegExp, (provider: ClaudeCodeProvider) => void][] = [
+		["a kill", /\(signal SIGKILL\)/, signal("SIGKILL")],
+		["a request to stop", /\((exit code \d+|signal SIGTERM)\)/, signal("SIGTERM")],
+		["the idle time", /\(the bridge closed it after 20 min/, (p) => p.sweep(Date.now() + 21 * 60_000)],
+	];
+	for (const [name, why, end] of ends) {
+		it(
+			`goes on after ${name} in the middle of an answer, with each tool result once`,
+			{ skip: process.platform === "win32" && "no signals" },
+			async (t) => {
+				const { provider, ask, tryAsk } = start("claude-opus-5-6");
+				t.after(() => provider.shutdown());
+				script.push({ calls: 2 }, { hold: true });
+				const history = [user("look")];
+				const first = await ask(history);
+				const [a, b] = callsOf(first);
+				history.push(first, result(a!.id, [text("result a")]), result(b!.id, [text("result b")]));
+				const lost = await tryAsk(history, undefined, () => end(provider));
+				assert.equal(lost.stopReason, "error");
+				assert.match(lost.errorMessage ?? "", /^claude-sub: connection lost: /);
+				assert.match(lost.errorMessage ?? "", why);
+				const cut = requests.at(-1)!;
+				await ask([...history, lost]);
+				const again = requests.at(-1)!;
+				// A killed process can lose the end of its transcript: the bridge then writes the history itself.
+				const route: Route | undefined = provider.lastRoute;
+				if (name !== "a kill") assert.equal(route, "resume");
+				if (route === "resume") {
+					assert.equal(again.length, cut.length, "the same request once more");
+					assertContinues(again, cut.slice(0, -1));
+				}
+				assert.deepEqual(resultsOf(again), { [a!.id]: "result a", [b!.id]: "result b" });
+				const types = again.flatMap((m) => blocksOf(m.content)).map((block) => block.type);
+				assert.deepEqual(
+					types.filter((type) => type.startsWith("tool_")),
+					["tool_use", "tool_use", "tool_result", "tool_result"],
+				);
+			},
+		);
+	}
+
 	it("finds its transcripts in a folder with a long name, and in one with accents", async () => {
 		const long = Array.from({ length: 5 }, () => "a-folder-with-a-long-name-for-this-test-only").join("/");
 		for (const name of [long, "\u00dcbung", "U\u0308bung"]) {

@@ -32,7 +32,7 @@ export interface ProviderOptions {
 	readonly executable: () => Promise<string>;
 	/** The most idle Claude Code processes kept. Default 3. */
 	readonly maxSessions?: number;
-	/** A process with no event for this long closes. Default 20 minutes. */
+	/** A process with no event for this long closes. The time that the machine sleeps does not count. Default 20 minutes. */
 	readonly idleMs?: number;
 	/** The reminder relay's URL for new processes; none: they talk to Anthropic directly. */
 	readonly relayUrl?: () => Promise<string | undefined>;
@@ -58,6 +58,31 @@ export const USAGE_CREDITS_ERROR =
 	"reached: choose another model, or wait for the reset. To allow usage credits, set " +
 	"PI_CLAUDE_SDK_ALLOW_USAGE_CREDITS=1 and restart Pi.";
 
+/**
+ * Starts the error of a request whose Claude Code process ended too soon. Pi Roam sends a request again when its error
+ * tells of a lost connection (`client.ts` does the same for a lost bridge): the next process then goes on from the last
+ * answer.
+ */
+export const LOST = "claude-sub: connection lost";
+
+/** The failures that Claude Code names and that a new try does not change. */
+const LASTING: ReadonlySet<SDKAssistantMessageError> = new Set([
+	"authentication_failed",
+	"oauth_org_not_allowed",
+	"account_on_hold",
+	"verification_required",
+	"billing_error",
+	"invalid_request",
+	"model_not_found",
+	"cloud_credential_error",
+]);
+
+/** What Claude Code writes when it has no login. */
+const SIGNED_OUT = /please run \/login|not logged in/i;
+
+/** The time between two looks for idle processes. */
+const SWEEP_MS = 60_000;
+
 /** How a read of Claude Code's stream ended. */
 type Outcome =
 	| { readonly kind: "answered"; readonly messageId: string | undefined }
@@ -77,6 +102,8 @@ export class ClaudeCodeProvider {
 	/** The exits of closed processes, by Claude Code session id: a resume waits for them. */
 	readonly #closing = new Map<string, Promise<void>>();
 	#timer: NodeJS.Timeout | undefined;
+	/** When the timer last ran. */
+	#lastTick = 0;
 	/** The route of the last request. */
 	lastRoute: Route | undefined;
 
@@ -134,14 +161,12 @@ export class ClaudeCodeProvider {
 			session.count = t.messages.length;
 
 			const outcome = await this.#read(session, answer, signal);
-			if (outcome.kind === "aborted") {
-				answer.fail("aborted", "Request was aborted");
-				return;
-			}
-			if (outcome.kind === "failed") {
-				// The process is in an unknown state after a failure: the next request resumes from disk.
+			if (outcome.kind !== "answered") {
+				// The process is in an unknown state now: the next request resumes from disk.
 				this.#drop(session);
-				answer.fail("error", outcome.error);
+				// An abort can meet the end of the process, or an error that the abort itself makes.
+				if (outcome.kind === "aborted" || signal?.aborted) answer.fail("aborted", "Request was aborted");
+				else answer.fail("error", outcome.error);
 				return;
 			}
 			this.#options.onSignedIn?.(true);
@@ -179,9 +204,26 @@ export class ClaudeCodeProvider {
 		}
 	}
 
-	/** Closes the processes that had no event for longer than the idle time. */
+	/**
+	 * Closes the processes that had no event for longer than the idle time. A request may still read one that hangs: its
+	 * error then makes Pi Roam send it again.
+	 */
 	sweep(now = Date.now()): void {
-		for (const s of [...this.#all]) if (now - s.lastUsed > this.#idleMs) this.#drop(s);
+		const why = `the bridge closed it after ${Math.round(this.#idleMs / 60_000)} minutes without an event`;
+		for (const s of [...this.#all]) if (now - s.lastUsed > this.#idleMs) this.#drop(s, why);
+	}
+
+	/**
+	 * A sleep of the machine stops the processes and this timer, but not the clock. So the time that this timer missed is
+	 * no idle time: after the wake, Claude Code goes on with its request by itself.
+	 */
+	#tick(): void {
+		const now = Date.now();
+		const missed = now - this.#lastTick - SWEEP_MS;
+		this.#lastTick = now;
+		if (missed > SWEEP_MS) this.#log(`the machine slept for about ${Math.round(missed / 60_000)} min`);
+		if (missed > 0) for (const s of this.#all) s.lastUsed = Math.min(now, s.lastUsed + missed);
+		this.sweep(now);
 	}
 
 	/**
@@ -190,7 +232,7 @@ export class ClaudeCodeProvider {
 	 */
 	async shutdown(waitMs = 5000): Promise<void> {
 		const all = new Set([...this.#sessions, ...this.#all]);
-		for (const s of all) this.#drop(s);
+		for (const s of all) this.#drop(s, "the bridge stopped");
 		if (this.#timer !== undefined) clearInterval(this.#timer);
 		this.#timer = undefined;
 		await within(Promise.all([...all].map((s) => s.exited)), waitMs);
@@ -214,7 +256,8 @@ export class ClaudeCodeProvider {
 				live.busy = false;
 				this.#active.delete(live);
 				this.#drop(live);
-				throw error;
+				// The process ended, or it refuses the model. The next try starts a new one with the model.
+				throw new Error(`${LOST}: Claude Code did not switch to ${spec.model} (${errorText(error)})`);
 			}
 			return { session: live, prefix: live.count, route: "live" };
 		}
@@ -312,17 +355,14 @@ export class ClaudeCodeProvider {
 				try {
 					m = await session.events.next(signal);
 				} catch {
-					this.#drop(session);
 					return { kind: "aborted" };
 				}
 				session.lastUsed = Date.now();
-				if (m === undefined)
-					return {
-						kind: "failed",
-						error: errorText(new Error("Claude Code exited unexpectedly"), session.stderr),
-					};
+				// The Agent SDK reports no error for an exit with code 0, nor for a process that the bridge closed.
+				if (m === undefined) return this.#lost(session, "exit code 0", errorKind, limitResetsAt);
 				switch (m.type) {
 					case "bridge_error":
+						if (m.exit !== undefined) return this.#lost(session, m.exit, errorKind, limitResetsAt);
 						return { kind: "failed", error: m.error };
 					case "stream_event": {
 						if (m.parent_tool_use_id !== null) break;
@@ -437,11 +477,30 @@ export class ClaudeCodeProvider {
 	}
 
 	/**
+	 * A process that ended before its turn did: `exit` says how, unless the bridge itself closed it. Pi Roam sends the
+	 * request again, except after a failure that a new try does not change.
+	 */
+	#lost(
+		session: ClaudeSession,
+		exit: string,
+		kind: SDKAssistantMessageError | undefined,
+		resetsAt: number | undefined,
+	): Outcome {
+		const why = session.closedFor ?? exit;
+		this.#log(`lost session=${session.sessionId} why=${why}`);
+		const error = errorText(new Error(`Claude Code stopped in the middle of an answer (${why})`), session.stderr);
+		const lasting = kind !== undefined && LASTING.has(kind);
+		if (lasting || resetsAt !== undefined || SIGNED_OUT.test(session.stderr))
+			return this.#failed(kind, error, resetsAt);
+		return { kind: "failed", error: `${LOST}: ${error}` };
+	}
+
+	/**
 	 * A failed turn, with Claude Code's text and what to do for the failures a person can fix. A failed sign-in is
 	 * reported to `onSignedIn`. A reached plan limit names its reset time.
 	 */
 	#failed(kind: SDKAssistantMessageError | undefined, text: string, resetsAt: number | undefined): Outcome {
-		if (kind === "authentication_failed" || /please run \/login|not logged in/i.test(text)) {
+		if (kind === "authentication_failed" || SIGNED_OUT.test(text)) {
 			this.#options.onSignedIn?.(false);
 			const why = text || kind;
 			return {
@@ -462,8 +521,9 @@ export class ClaudeCodeProvider {
 		return { kind: "failed", error: text || `Claude Code error: ${kind ?? "unknown"}` };
 	}
 
-	#drop(s: ClaudeSession): void {
-		s.close();
+	/** Closes process `s`. `why` is for the error of a request that still reads it. */
+	#drop(s: ClaudeSession, why?: string): void {
+		s.close(why);
 		this.#sessions = this.#sessions.filter((x) => x !== s);
 		const exited = s.exited.finally(() => {
 			if (this.#closing.get(s.sessionId) === exited) this.#closing.delete(s.sessionId);
@@ -491,13 +551,14 @@ export class ClaudeCodeProvider {
 
 	#scheduleSweep(): void {
 		if (this.#timer !== undefined) return;
+		this.#lastTick = Date.now();
 		this.#timer = setInterval(() => {
-			this.sweep();
+			this.#tick();
 			if (this.#all.size === 0 && this.#timer !== undefined) {
 				clearInterval(this.#timer);
 				this.#timer = undefined;
 			}
-		}, 60_000);
+		}, SWEEP_MS);
 		this.#timer.unref();
 	}
 }

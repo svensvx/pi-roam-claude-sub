@@ -6,6 +6,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, describe, it } from "node:test";
+import { isRetryableAssistantError } from "@earendil-works/pi-ai/utils/retry";
+import type { AssistantMessage } from "@earendil-works/pi-roam/v1/worker";
 import { claudeExecutable, findClaude, OLDEST_CLAUDE } from "../bridge/claude.ts";
 
 const TEMP = mkdtempSync(join(tmpdir(), "claude-sub-claude-"));
@@ -75,6 +77,17 @@ describe(
 			await assert.rejects(find(), /Claude Code 2\.1\.99 is too old.*`claude update`/);
 			const { file } = install(folder, `${OLDEST_CLAUDE} (Claude Code)`);
 			assert.equal(await find(), file);
+		});
+
+		it("is not looked for again and again by Pi Roam when it is missing or too old", async () => {
+			const [none, old] = [newFolder(), newFolder()];
+			install(old, "2.1.99 (Claude Code)");
+			for (const folder of [none, old]) {
+				const error: unknown = await claudeExecutable({ env: { PATH: folder }, home: none })().catch((e) => e);
+				assert.ok(error instanceof Error);
+				const failed = { stopReason: "error", errorMessage: error.message } as AssistantMessage;
+				assert.equal(isRetryableAssistantError(failed), false, error.message);
+			}
 		});
 
 		it("is asked for its version once, and again when an update puts another file there", async () => {
