@@ -1,3 +1,12 @@
+## [0.2.1]
+
+### Fixed
+
+- A run goes on by itself when Claude Code stops in the middle of an answer: Pi Roam sends the request again, and a new
+  process goes on from the last answer. The error says why Claude Code stopped.
+- A sleep of the machine no longer ends a running answer: the idle time counts only the time awake.
+- When the bridge is stopped, its requests go to a new bridge.
+
 ## [0.2.0]
 
 ### Changed

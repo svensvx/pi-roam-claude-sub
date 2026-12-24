@@ -1,6 +1,6 @@
 {
 	"name": "pi-roam-claude-sub",
-	"version": "0.2.0",
+	"version": "0.2.1",
 	"description": "Claude models in Pi Roam on your Claude Pro or Max subscription, through the Claude Agent SDK and your Claude Code login.",
 	"keywords": [
 		"pi-roam",
